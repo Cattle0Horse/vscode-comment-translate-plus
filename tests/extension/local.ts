@@ -43,6 +43,10 @@ async function inject(): Promise<void> {
     )
     await vscode.workspace.fs.writeFile(vscode.Uri.joinPath(workspace, "progress-idle.txt"), new TextEncoder().encode("This tab does not request translations."))
     await vscode.workspace.fs.writeFile(vscode.Uri.joinPath(workspace, "progress-neighbor.md"), new TextEncoder().encode("Read the original document. SharedProgressFirst."))
+    await vscode.workspace.fs.writeFile(
+      vscode.Uri.joinPath(workspace, "folded-browse.md"),
+      new TextEncoder().encode("# Archive section\n\nRead the original document.\n# Next section\n\nKeep both lines together.\n")
+    )
     const wrapped =
       "```ts\n" +
       "const untouched = 1;\n".repeat(60) +

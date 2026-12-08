@@ -125,6 +125,38 @@ export async function runUiChecks({ debugPort, origin, packaged }) {
       "Translation rows overlap or precede their source paragraphs."
     )
     checks.push("translations appear below their matching editable source, including the final line without a trailing newline")
+    await page.getByRole("treeitem", { name: "folded-browse.md", exact: true }).dblclick()
+    await page.getByRole("button", { name: "开启或关闭当前文档翻译浏览", exact: true }).click()
+    const archiveTitle = page.locator(".view-line").filter({ hasText: "Archive section" })
+    const nextTitle = page.locator(".view-line").filter({ hasText: "Next section" })
+    const archiveSource = page.locator(".view-line").filter({ hasText: "Read the original document." })
+    const archiveTranslation = "阅读原始文档。"
+    const initialTranslation = await attachment(page, archiveTranslation)
+    const initialSource = await archiveSource.boundingBox()
+    const initialAnchor = await nextTitle.boundingBox()
+    assert.ok(initialSource && initialAnchor)
+    await attachment(page, "保留两行在一起。")
+    await capture("folding-expanded")
+    const requestsBeforeFold = (await (await fetch(origin + "/state")).json()).requests.length
+    await archiveTitle.click()
+    await page.keyboard.press("Control+Shift+[")
+    await archiveSource.waitFor({ state: "hidden" })
+    await waitFor(async () => {
+      const [archiveBox, nextBox] = await Promise.all([archiveTitle.boundingBox(), nextTitle.boundingBox()])
+      return archiveBox && nextBox && Math.abs(nextBox.y - archiveBox.y - archiveBox.height) < 1 && !(await attachments(page)).some((row) => row.text.includes(archiveTranslation))
+    }, "Folding left a translated row or a blank line before the next section.")
+    await capture("folding-collapsed")
+    await attachment(page, "保留两行在一起。")
+    await page.keyboard.press("Control+Shift+]")
+    await waitFor(async () => {
+      const [source, anchor, rows] = await Promise.all([archiveSource.boundingBox(), nextTitle.boundingBox(), attachments(page)])
+      const row = rows.find((row) => row.text.includes(archiveTranslation))
+      return source && anchor && row && Math.abs(anchor.y - source.y - (initialAnchor.y - initialSource.y)) < 1 && Math.abs(row.y - source.y - (initialTranslation.y - initialSource.y)) < 1
+    }, "Unfolding did not restore the translation to its original position.")
+    assert.equal((await (await fetch(origin + "/state")).json()).requests.length, requestsBeforeFold, "Folding or unfolding requested translations again.")
+    await capture("folding-restored")
+    await page.getByRole("tab", { name: /^local-browse.md/ }).click()
+    checks.push("native folding hides translated text and its spacing and native unfolding restores the row without another request")
     const beforeLoadingGlyph = await sourceGlyph(page.locator(".view-lines .view-line").filter({ hasText: "Keep" }), "Keep")
     const control = (hold) => fetch(origin + "/control", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ hold }) })
     await control(true)
