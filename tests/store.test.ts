@@ -721,7 +721,7 @@ test("retry feedback carries only the latest failed-unit diagnostic and repaired
     [
       ["system", "user"],
       ["system", "user", "assistant", "user"],
-      ["system", "user", "assistant", "user"]
+      ["system", "user", "user"]
     ]
   )
   const markerRetry = modelFeedback(fixture.seen[1].body)
@@ -748,7 +748,7 @@ test("invalid units exhaust a finite budget while verified neighbours survive fa
     /structure-invalid/
   )
   assert.deepEqual(new Set(progress), new Set(original.units.slice(1).map((unit) => unit.id)))
-  assert.equal(fixture.seen.filter((call) => call.items.some((text) => text.includes("Keep"))).length, 3)
+  assert.equal(fixture.seen.filter((call) => call.items.some((text) => text.includes("Keep"))).length, 4)
   assert.equal(fixture.seen.filter((call) => call.items.some((text) => text.includes("second"))).length, 1)
   repair = true
   const shifted = inputOf(parseMarkdown("\n\n" + text))

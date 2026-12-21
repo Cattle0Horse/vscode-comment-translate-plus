@@ -422,7 +422,7 @@ export function prepareTranslation(
           .filter((line) => line.length >= 12)
           .some((line) => outputLines.includes(line))
       )
-      const contextContamination = /<context>|<\/context>/u.test(prose) || echoedReference
+      const contextContamination = /<context>|<\/context>/u.test(prose) || echoedReference || ((unit.reference?.length ?? 0) > 0 && outputLines.length > 1)
       if (outputLines.length > 1)
         throw new ModelRetry(
           {

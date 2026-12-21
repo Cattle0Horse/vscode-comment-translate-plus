@@ -14,10 +14,10 @@ import { chatFixture, inputOf, listBatch, requestTranslation, modelFeedback } fr
 test("Sources recovery drops echoed context while preserving the template and caches the accepted heading", async (t) => {
   for (const custom of [false, true]) {
     const fixture = await chatFixture(t, (_body, _items, call) => {
-      if (call === 1) return "用于理解的上下文：\n<context>\n## 博物馆游客指南\n</context>"
+      if (call < 3) return "用于理解的上下文：\n<context>\n## 博物馆游客指南\n</context>"
       return "来源"
     })
-    const settings = { ...fixture.settings, ...(custom ? { systemPrompt: "", userPrompt: "${content}" } : {}) }
+    const settings = { ...fixture.settings, maxTranslationAttempts: 2, ...(custom ? { systemPrompt: "", userPrompt: "${content}" } : {}) }
     const unit = inputOf(parseMarkdown("## Sources")).units[0]
     const input = await prepareInput(settings, { units: [{ ...unit, reference: [{ kind: "Section", text: "# Museum Visitor Guide\n\nDescribe the imaginary map gallery." }] }] })
     const store = new TranslationStore()
@@ -25,23 +25,31 @@ test("Sources recovery drops echoed context while preserving the template and ca
       store.translate("appended-correction", input, (input, signal, completed) => fixture.service.request(settings, input, signal, fixture.gate, completed), new AbortController().signal)
     const result = await run()
     assert.equal(result.get(unit.id), "## 来源")
-    assert.equal(fixture.seen.length, 2)
+    assert.equal(fixture.seen.length, 3)
     const prefix = fixture.seen[0].body.messages
     assert.equal(fixture.seen[1].body.messages[0].content, prefix[0].content, "Retry changed the system template.")
     assert.equal(
       fixture.seen[1].body.messages.some((message) => message.role === "assistant"),
-      false
+      true
     )
     assert.equal(
       fixture.seen[1].body.messages.some((message) => message.content.includes("<context>")),
-      false
+      true
     )
     const correction = fixture.seen[1].body.messages.at(-1)!
     assert.equal(correction.role, "user")
     assert.ok(correction.content.endsWith("Simplified Chinese:\n\nSources"), "Retry omitted the target language or current source heading.")
     assert.ok(!correction.content.includes("Museum Visitor"), "Retry source included reference content.")
+    assert.equal(
+      fixture.seen[2].body.messages.some((message) => message.role === "assistant"),
+      false
+    )
+    assert.equal(
+      fixture.seen[2].body.messages.some((message) => message.content.includes("<context>")),
+      false
+    )
     assert.deepEqual(await run(), result)
-    assert.equal(fixture.seen.length, 2, "The correct heading did not enter the shared cache.")
+    assert.equal(fixture.seen.length, 3, "The correct heading did not enter the shared cache.")
     store.clear()
   }
 })

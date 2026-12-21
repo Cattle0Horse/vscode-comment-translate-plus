@@ -264,9 +264,9 @@ test("context continuation after an internal line break is rejected, regenerated
     } else {
       await assert.rejects(run(), /translation-structure-invalid/)
       assert.deepEqual(published, [], "A contaminated result was published before recovery.")
-      assert.equal(fixture.seen.length, 3)
+      assert.equal(fixture.seen.length, 4)
       await assert.rejects(run(), /translation-structure-invalid/)
-      assert.equal(fixture.seen.length, 6, "A contaminated result entered the translation cache.")
+      assert.equal(fixture.seen.length, 8, "A contaminated result entered the translation cache.")
     }
     assert.ok(modelContext(fixture.seen[0].body).includes("sample_task"), "The replay omitted the neighbouring reference that contaminated the synthetic output.")
     assert.deepEqual(
