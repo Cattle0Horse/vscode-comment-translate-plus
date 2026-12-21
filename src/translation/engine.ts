@@ -166,10 +166,11 @@ class TranslationRun {
     this.combined.throwIfAborted()
     const units = candidates.filter((unit) => unit.pending)
     if (!units.length) return
+    const contextlessRecovery = units.some((unit) => unit.feedback?.recovery === "without-context" && unit.attempts > 1)
     const previousOutput =
-      previous && units.length === previous.units.length && units.every((unit, index) => unit === previous.units[index])
+      !contextlessRecovery && previous && units.length === previous.units.length && units.every((unit, index) => unit === previous.units[index])
         ? previous.text
-        : previous && units.every((unit) => previous.items.has(unit))
+        : !contextlessRecovery && previous && units.every((unit) => previous.items.has(unit))
           ? units.map((unit) => previous.items.get(unit)!)
           : undefined
     const batch = compiled && units.length === candidates.length ? compiled : await this.policy.compile(units, undefined, previousOutput)

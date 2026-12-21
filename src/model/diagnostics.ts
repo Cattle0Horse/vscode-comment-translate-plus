@@ -57,17 +57,22 @@ export interface ModelFeedback {
   readonly instruction: string
 }
 
+export type ModelRecovery = "default" | "without-context"
+
 /** A validator explicitly asks the model to try again; log details remain separate. */
 export class ModelRetry extends TranslationFailure {
   readonly advisory: boolean
 
   constructor(
     readonly feedback: ModelFeedback,
-    options: { readonly code: string; readonly difference?: TranslationDifference; readonly advisory?: boolean }
+    options: { readonly code: string; readonly difference?: TranslationDifference; readonly advisory?: boolean; readonly recovery?: ModelRecovery }
   ) {
     super(options.code, false, options.difference ? { ...options.difference, modelReason: feedback.reason } : undefined)
     this.advisory = options.advisory ?? false
+    this.recovery = options.recovery ?? "default"
   }
+
+  readonly recovery: ModelRecovery
 }
 
 /** A failed request may be retried without giving new instructions to the model. */

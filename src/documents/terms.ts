@@ -410,7 +410,20 @@ export function prepareTranslation(
       // have not been inserted yet and cannot create false internal line breaks.
       let prose = translated
       for (const value of multilineLiterals) prose = prose.replaceAll(value, "")
-      if (/[\r\n]/u.test(prose.trim()))
+      const outputLines = prose
+        .trim()
+        .split(/\r\n|[\r\n]/u)
+        .map((line) => line.trim())
+        .filter(Boolean)
+      const echoedReference = (unit.reference ?? []).some((reference) =>
+        reference.text
+          .split(/\r\n|[\r\n]/u)
+          .map((line) => line.trim())
+          .filter((line) => line.length >= 12)
+          .some((line) => outputLines.includes(line))
+      )
+      const contextContamination = /<context>|<\/context>/u.test(prose) || echoedReference
+      if (outputLines.length > 1)
         throw new ModelRetry(
           {
             reason: "The response introduced an internal line break.",
@@ -418,6 +431,7 @@ export function prepareTranslation(
           },
           {
             code: "translation-structure-invalid",
+            recovery: contextContamination ? "without-context" : "default",
             difference: { reason: "待译正文已转换为单行，模型新增了内部换行，可能混入参考译文或独立说明。", expected: "单行正文，跨行文本以单个空格连接", actual: "包含内部换行" }
           }
         )

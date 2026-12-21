@@ -87,7 +87,7 @@ test("synthetic context-only output retries the source with line-break feedback 
   const reference = "# Museum Catalog\n\nThis fictional collection includes maps and pottery.\n\n## Reading Room"
   const wrong = "<context>\n# 博物馆目录\n\n这个虚构的馆藏包括地图与陶器。\n\n## 阅览室\n</context>"
   const fixed = "服务台备有纸质地图。请参阅[游客指南](../guide.md#reading-room)。"
-  const fixture = await chatFixture(t, (_body, _items, call) => (call === 1 ? "正确邻项。\n%%\n" + wrong : fixed))
+  const fixture = await chatFixture(t, (_body, _items, call) => (call < 3 ? "正确邻项。\n%%\n" + wrong : fixed))
   const parsed = inputOf(parseMarkdown("Read the neighbouring rule.\n\n" + source))
   const input = { units: [parsed.units[0], { ...parsed.units[1], reference: [{ kind: "Section", text: reference }] }] }
   const events: TranslationEvent[] = []
@@ -108,15 +108,23 @@ test("synthetic context-only output retries the source with line-break feedback 
   assert.deepEqual(published, ["正确邻项。", fixed])
   assert.deepEqual(
     fixture.seen.map(({ items }) => items.length),
-    [2, 1]
+    [2, 1, 1]
   )
   assert.match(modelFeedback(fixture.seen[1].body), /internal line break/)
   assert.match(modelFeedback(fixture.seen[1].body), /Exclude the reference\/context/)
+  assert.equal(
+    fixture.seen[1].body.messages.some((message) => message.content.includes("<context>")),
+    true
+  )
+  assert.equal(
+    fixture.seen[1].body.messages.some((message) => message.role === "assistant"),
+    true
+  )
   const failure = events.flatMap((event) => (event.kind === "request" ? event.failures : []))[0]
   assert.equal(failure.code, "translation-structure-invalid")
   assert.equal(failure.difference.actual, "包含内部换行")
   assert.deepEqual(await run(), result)
-  assert.equal(fixture.seen.length, 2)
+  assert.equal(fixture.seen.length, 3)
 })
 
 test("line-break feedback precedes diagnostic leakage, which still rejects structurally valid single-line output", async (t) => {

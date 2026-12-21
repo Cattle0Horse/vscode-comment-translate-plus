@@ -32,13 +32,16 @@ export class BatchPolicy {
   }
 
   private payload(units: readonly TranslationUnit[], review?: ModelRetry, previousOutput?: string | readonly string[]): TranslationRequest {
+    const feedback = review ?? units.find((unit) => unit.feedback)?.feedback
+    const recovery = feedback?.recovery === "without-context" && units.some((unit) => unit.attempts > 1) ? "without-context" : "default"
     const sensitiveValues = [this.settings.apiKey, ...units.flatMap((unit) => unit.source.sensitiveValues ?? [])]
     const redact = (text: string): string => redactSensitiveText(text, sensitiveValues)
     const payload: TranslationRequest = {
       settings: this.settings,
       sensitiveValues,
-      previousOutput: typeof previousOutput === "string" ? redact(previousOutput) : previousOutput?.map(redact),
-      context: this.settings.includeContext ? redact(referenceText(units.map((unit) => ({ source: unit.source, hasMarkers: unit.prepared!.hasMarkers })))) : "",
+      previousOutput: recovery === "without-context" ? undefined : typeof previousOutput === "string" ? redact(previousOutput) : previousOutput?.map(redact),
+      context:
+        recovery === "without-context" || !this.settings.includeContext ? "" : redact(referenceText(units.map((unit) => ({ source: unit.source, hasMarkers: unit.prepared!.hasMarkers })))),
       retryFeedback: units.flatMap((unit, index) => {
         const feedback = (review ?? unit.feedback)?.feedback
         return feedback ? [{ index, reason: redact(feedback.reason), instruction: redact(feedback.instruction) }] : []
@@ -115,7 +118,8 @@ export class BatchPolicy {
   recover(failed: readonly TranslationUnit[], attemptedCount: number): { readonly units: readonly TranslationUnit[]; readonly size: number } | undefined {
     const terminal = failed.find((unit) => !(unit.failure instanceof ModelRetry) && !(unit.failure instanceof RequestRetry))
     const modelRetry = failed.some((unit) => unit.failure instanceof ModelRetry)
-    if (terminal || (!this.capacity && modelRetry)) throw terminal?.failure ?? failed[0].failure
+    const contextless = failed.some((unit) => unit.feedback?.recovery === "without-context" && unit.attempts > 1)
+    if (terminal || (!this.capacity && modelRetry && !contextless)) throw terminal?.failure ?? failed[0].failure
     if (attemptedCount > 1 && this.capacity && this.settings.adaptiveBatching && failed.some((unit) => unit.failure instanceof ModelRetry && !unit.failure.advisory)) {
       this.capacity.items = Math.max(1, Math.floor(Math.min(this.capacity.items, attemptedCount) * this.settings.batchShrinkFactor))
       this.capacity.characters = Math.max(256, Math.floor(this.capacity.characters * this.settings.batchShrinkFactor))
@@ -124,7 +128,8 @@ export class BatchPolicy {
     const units = failed.filter((unit) => unit.canRetry)
     if (!units.length) return
     let size = units.length
-    if (modelRetry && this.capacity)
+    if (contextless) size = 1
+    else if (modelRetry && this.capacity)
       size = units.some((unit) => unit.attempts >= this.settings.maxTranslationAttempts - 1)
         ? 1
         : Math.max(1, Math.min(this.capacity.items, Math.ceil(units.length * this.settings.batchShrinkFactor)))

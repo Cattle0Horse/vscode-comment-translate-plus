@@ -5,7 +5,7 @@ import { ModelRetry } from "../src/model/diagnostics.ts"
 import type { TranslationEvent } from "../src/model/events.ts"
 import { prepareTranslation } from "../src/documents/terms.ts"
 import { TranslationStore } from "../src/translation/store.ts"
-import { chatFixture, modelContext, requestTranslation } from "./support/fixtures.ts"
+import { chatFixture, requestTranslation } from "./support/fixtures.ts"
 
 test("Python interpolation recovery never completes a changed expression or chooses an ambiguous prefix", () => {
   for (const source of ["Read {probe.label} now.", "Read {len(rows)} now.", "Read {probe.label} and {probe.labels} now."]) {
@@ -35,8 +35,7 @@ test("unsolicited context envelopes retry without stripping evidence and only va
     "<context>虚构花园在黎明开放。\n%%\n附加参考。</context>\n" + body,
     body + "\n<context>虚构花园在黎明开放。</context>"
   ]) {
-    const fixture = await chatFixture(t, (request, items, call) => {
-      assert.ok(modelContext(request))
+    const fixture = await chatFixture(t, (_request, items, call) => {
       return call === 1 ? output : items.map((item) => translations[source.indexOf(item)]).join("\n%%\n")
     })
     const store = new TranslationStore()

@@ -11,7 +11,7 @@ import { prepareInput } from "../src/translation/prepare.ts"
 import { TranslationStore } from "../src/translation/store.ts"
 import { chatFixture, inputOf, listBatch, requestTranslation, modelFeedback } from "./support/fixtures.ts"
 
-test("Sources recovery appends correction instructions after the unchanged template prefix and caches the accepted heading", async (t) => {
+test("Sources recovery drops echoed context while preserving the template and caches the accepted heading", async (t) => {
   for (const custom of [false, true]) {
     const fixture = await chatFixture(t, (_body, _items, call) => {
       if (call === 1) return "用于理解的上下文：\n<context>\n## 博物馆游客指南\n</context>"
@@ -27,8 +27,15 @@ test("Sources recovery appends correction instructions after the unchanged templ
     assert.equal(result.get(unit.id), "## 来源")
     assert.equal(fixture.seen.length, 2)
     const prefix = fixture.seen[0].body.messages
-    assert.deepEqual(fixture.seen[1].body.messages.slice(0, prefix.length), prefix, "Retry notes disrupted the existing template message prefix.")
-    assert.deepEqual(fixture.seen[1].body.messages.at(-2), { role: "assistant", content: "用于理解的上下文：\n<context>\n## 博物馆游客指南\n</context>" })
+    assert.equal(fixture.seen[1].body.messages[0].content, prefix[0].content, "Retry changed the system template.")
+    assert.equal(
+      fixture.seen[1].body.messages.some((message) => message.role === "assistant"),
+      false
+    )
+    assert.equal(
+      fixture.seen[1].body.messages.some((message) => message.content.includes("<context>")),
+      false
+    )
     const correction = fixture.seen[1].body.messages.at(-1)!
     assert.equal(correction.role, "user")
     assert.ok(correction.content.endsWith("Simplified Chinese:\n\nSources"), "Retry omitted the target language or current source heading.")
