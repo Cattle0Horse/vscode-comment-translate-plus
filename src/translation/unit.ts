@@ -16,6 +16,7 @@ export class TranslationUnit {
   feedback?: ModelRetry
   attempts = 0
   skipped = false
+  private contextlessRecoveryAttempted = false
   private languageReviewed = false
   private candidate?: { readonly value: TranslationCandidate; readonly restored: boolean }
 
@@ -35,7 +36,11 @@ export class TranslationUnit {
   }
 
   get canRetry(): boolean {
-    return this.pending && this.attempts < this.settings.maxTranslationAttempts
+    return (
+      this.pending &&
+      (this.attempts < this.settings.maxTranslationAttempts ||
+        (this.attempts >= this.settings.maxTranslationAttempts && this.feedback?.recovery === "without-context" && !this.contextlessRecoveryAttempted))
+    )
   }
 
   async prepare(collisions: string): Promise<void> {
@@ -62,6 +67,7 @@ export class TranslationUnit {
 
   beginAttempt(): void {
     if (!this.canRetry) throw Error("translation-attempts-exhausted")
+    if (this.attempts >= this.settings.maxTranslationAttempts) this.contextlessRecoveryAttempted = true
     this.attempts++
   }
 

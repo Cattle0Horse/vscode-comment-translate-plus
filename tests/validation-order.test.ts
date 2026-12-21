@@ -87,7 +87,8 @@ test("synthetic context-only output retries the source with line-break feedback 
   const reference = "# Museum Catalog\n\nThis fictional collection includes maps and pottery.\n\n## Reading Room"
   const wrong = "<context>\n# 博物馆目录\n\n这个虚构的馆藏包括地图与陶器。\n\n## 阅览室\n</context>"
   const fixed = "服务台备有纸质地图。请参阅[游客指南](../guide.md#reading-room)。"
-  const fixture = await chatFixture(t, (_body, _items, call) => (call < 3 ? "正确邻项。\n%%\n" + wrong : fixed))
+  const fixture = await chatFixture(t, (_body, items, call) => (items.length > 1 ? "正确邻项。\n%%\n" + wrong : call < 3 ? wrong : fixed))
+  const settings = { ...fixture.settings, maxTranslationAttempts: 2 }
   const parsed = inputOf(parseMarkdown("Read the neighbouring rule.\n\n" + source))
   const input = { units: [parsed.units[0], { ...parsed.units[1], reference: [{ kind: "Section", text: reference }] }] }
   const events: TranslationEvent[] = []
@@ -98,7 +99,7 @@ test("synthetic context-only output retries the source with line-break feedback 
     store.translate(
       "validation-order",
       input,
-      (input, signal, completed) => requestTranslation(fixture.service, fixture.settings, input, signal, fixture.gate, completed, { details: false, emit: (event) => events.push(event) }),
+      (input, signal, completed) => requestTranslation(fixture.service, settings, input, signal, fixture.gate, completed, { details: false, emit: (event) => events.push(event) }),
       new AbortController().signal,
       false,
       (item) => published.push(validatedText(item.text))
