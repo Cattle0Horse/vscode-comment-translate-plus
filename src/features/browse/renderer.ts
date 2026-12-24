@@ -230,7 +230,11 @@ export class BrowseRenderer implements vscode.Disposable, vscode.CodeLensProvide
     foldedRows: ReadonlySet<number>
   ): void {
     const document = editor.document
-    const visible = visibleRanges.map((range) => ({ start: document.offsetAt(range.start), end: document.offsetAt(document.lineAt(range.end.line).range.end) }))
+    if (!document.lineCount) return
+    const visible = visibleRanges.map((range) => ({
+      start: document.offsetAt(range.start),
+      end: document.offsetAt(document.lineAt(Math.min(range.end.line, document.lineCount - 1)).range.end)
+    }))
     const lines =
       snapshot?.version === document.version
         ? [...new Set(snapshot.loading.filter((unit) => visible.some((range) => unit.end >= range.start && unit.end <= range.end)).map((unit) => document.positionAt(unit.end).line))]

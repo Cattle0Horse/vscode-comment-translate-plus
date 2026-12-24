@@ -659,7 +659,7 @@ test("configured shrink factor and attempt budget retain verified neighbours and
     assert.deepEqual(accepted, [input.units[1].id])
     const outcome = events.find((event) => event.kind === "finish")!
     assert.equal(outcome.kind === "finish" && outcome.failures[0].attempts, maximum + 1)
-    assert.equal(requests.at(-1)!.items.length, 2)
+    assert.equal(requests.at(-1)!.items.length, 1)
   }
 })
 

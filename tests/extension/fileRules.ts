@@ -114,6 +114,7 @@ export async function runFileRules(workspace: vscode.Uri, owner: Application): P
       for (const inline of [false, true]) {
         await openDiff(original, modified, inline)
         if (!inline) {
+          await waitFor(() => vscode.window.visibleTextEditors.some((editor) => editor.document.uri.toString() === original.toString()), "old diff side visible")
           await vscode.commands.executeCommand("workbench.action.compareEditor.focusSecondarySide")
           await waitFor(() => vscode.window.activeTextEditor?.document.uri.toString() === original.toString(), "old diff side focused")
         }

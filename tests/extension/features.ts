@@ -1936,11 +1936,14 @@ export async function runFeatures(workspace: vscode.Uri, owner: Application, ori
       const snapshot = owner.browse.inspect(contamination.document.uri)!
       const sent = (await requests()).slice(before).filter((request) => request.itemFingerprints?.includes(fingerprint))
       assert(
-        sent.length === (mode === "once" ? 2 : 3) && sent.every((request) => request.count === 1),
+        sent.length === (mode === "once" ? 2 : 4) && sent.every((request) => request.count === 1),
         "Reference contamination retried the local neighbour or bypassed the attempt limit."
       )
       assert(
-        sent[0].referenceIncluded && !sent[0].retryFeedbackIncluded && sent.slice(1).every((request) => request.retryFeedbackIncluded && request.retryFeedbackEnglishSeparated),
+        sent[0].referenceIncluded &&
+          !sent[0].retryFeedbackIncluded &&
+          sent.slice(1).every((request) => request.retryFeedbackIncluded && request.retryFeedbackEnglishSeparated) &&
+          (mode === "once" || (!sent[2].referenceIncluded && !sent[3].referenceIncluded)),
         "Reference recovery omitted the context or independent retry instructions."
       )
       assert(
@@ -2918,105 +2921,111 @@ export async function runFeatures(workspace: vscode.Uri, owner: Application, ori
   checks.push(
     "Markdown selection hover omits list prefixes, repairs echoed markers and caches Chinese slash prose; browse and preview retain original ordered numbering without source edits"
   )
-  for (const newline of ["\n", "\r\n"]) {
-    const lines = ["# Fenced guide", ""]
-    for (const language of ["js", "ts", "py", "rust"]) {
-      const declaration = language === "py" ? 'value = "Read the original document."' : (language === "rust" ? "let" : "const") + ' value = "Read the original document.";'
+  const beforeFencedTerms = config.inspect<readonly string[]>("terms.sources")?.globalValue
+  await config.update("terms.sources", [], vscode.ConfigurationTarget.Global)
+  try {
+    for (const newline of ["\n", "\r\n"]) {
+      const lines = ["# Fenced guide", ""]
+      for (const language of ["js", "ts", "py", "rust"]) {
+        const declaration = language === "py" ? 'value = "Read the original document."' : (language === "rust" ? "let" : "const") + ' value = "Read the original document.";'
+        lines.push(
+          "```" + language,
+          (language === "py" ? "# " : "// ") + "Read the original document.",
+          declaration,
+          language === "py" ? "untouched = 1" : (language === "rust" ? "let" : "const") + " untouched = 1;",
+          "```",
+          ""
+        )
+      }
       lines.push(
-        "```" + language,
-        (language === "py" ? "# " : "// ") + "Read the original document.",
-        declaration,
-        language === "py" ? "untouched = 1" : (language === "rust" ? "let" : "const") + " untouched = 1;",
+        newline === "\n" ? "````mdown" : "````markdown",
+        "Read the original document.",
+        "",
+        "```yml",
+        "title: Read the original document.",
+        "enabled: true",
+        "description: >-",
+        "  Read the original document.",
         "```",
-        ""
+        "````",
+        "",
+        "> ```javascript",
+        "> /*",
+        "> Read the original document.",
+        "> Keep `sourceId` unchanged.",
+        "> */",
+        "> ```"
       )
+      const source = lines.join(newline)
+      const target = await open(newline === "\n" ? "embedded-lf.md" : "embedded-crlf.md", "markdown", source)
+      const parsed = await owner.documents.parse(target.document)
+      const units = parsed.groups.flatMap((group) => group.units)
+      assert(
+        parsed.errors.length === 0 && units.filter((unit) => unit.kind === "comment").length === 6 && !units.some((unit) => unit.kind === "string"),
+        "Fenced language aliases lost comments or ignored the default string setting."
+      )
+      assert(
+        units.every((unit) => source.slice(unit.start, unit.end) === unit.text),
+        "Embedded units do not own their exact source ranges."
+      )
+      await start(target.document, units.length)
+      const snapshot = owner.browse.inspect(target.document.uri)!
+      assert(
+        snapshot.units
+          .filter((unit) => unit.kind === "comment")
+          .every((unit) => validatedText(unit.translation).includes(unit.text.includes("Read the original document.") ? "阅读原始文档。" : "保留 `sourceId` unchanged.")),
+        "Real TextMate grammars did not translate fenced JS/TS, Python, Rust or quoted multiline comments."
+      )
+      const preview = await vscode.workspace.openTextDocument(markdownPreviewUri(target.document.uri))
+      await waitFor(() => preview.getText().includes('title: "阅读原始文档。"') && preview.getText().includes("> 阅读原始文档。"), "embedded native Markdown preview")
+      assert(
+        preview.getText().includes('const value = "Read the original document.";') && preview.getText().includes('"启用": true') && preview.getText().includes("const untouched = 1;"),
+        "Fenced preview changed unrequested strings, native YAML data or executable code."
+      )
+      const stringOffset = source.indexOf('"Read the original document."') + 5
+      const stringHover = await vscode.commands.executeCommand<vscode.Hover[]>("vscode.executeHoverProvider", target.document.uri, target.document.positionAt(stringOffset))
+      assert(values(stringHover).includes("阅读原始文档。"), "Fenced string hover incorrectly depends on browse.strings.")
+      const quotedHover = await vscode.commands.executeCommand<vscode.Hover[]>(
+        "vscode.executeHoverProvider",
+        target.document.uri,
+        target.document.positionAt(source.lastIndexOf("> Read the original document.") + 5)
+      )
+      assert(
+        values(quotedHover).includes("```javascript") && values(quotedHover).includes("阅读原始文档。") && !values(quotedHover).includes("\n> "),
+        "Fenced comment hover did not use its own language or leaked outer quote prefixes."
+      )
+      const comment = units.find((unit) => unit.kind === "comment")!
+      target.editor.selection = new vscode.Selection(target.document.positionAt(comment.start + 4), target.document.positionAt(comment.start + 4))
+      assert(await vscode.commands.executeCommand("commentTranslatePlus.replacement.translate"), "Fenced comment cursor replacement was rejected by whole-document validation.")
+      assert(
+        target.document.getText() === source.slice(0, comment.start) + comment.text.replace("Read the original document.", "阅读原始文档。") + source.slice(comment.end),
+        "Fenced replacement changed its container or neighbouring code."
+      )
+      await vscode.commands.executeCommand("undo")
+      await waitFor(() => target.document.getText() === source && !target.document.isDirty, "embedded replacement undo")
+      await vscode.commands.executeCommand("commentTranslatePlus.browse.toggle")
+      await config.update("browse.comments", false, vscode.ConfigurationTarget.Global)
+      await config.update("browse.strings", true, vscode.ConfigurationTarget.Global)
+      const strings = (await owner.documents.parse(target.document)).groups.flatMap((group) => group.units)
+      assert(
+        !strings.some((unit) => unit.kind === "comment") && strings.filter((unit) => unit.kind === "string").length === 4,
+        "Fenced browse settings did not isolate strings from comments."
+      )
+      await start(target.document, strings.length)
+      assert(
+        owner.browse
+          .inspect(target.document.uri)!
+          .units.filter((unit) => unit.kind === "string")
+          .every((unit) => validatedText(unit.translation).includes("阅读原始文档。")),
+        "Enabled fenced strings were not translated."
+      )
+      assert(target.document.getText() === source && !target.document.isDirty, "Embedded reading or preview wrote to the source.")
+      await vscode.commands.executeCommand("commentTranslatePlus.browse.toggle")
+      await config.update("browse.comments", true, vscode.ConfigurationTarget.Global)
+      await config.update("browse.strings", false, vscode.ConfigurationTarget.Global)
     }
-    lines.push(
-      newline === "\n" ? "````mdown" : "````markdown",
-      "Read the original document.",
-      "",
-      "```yml",
-      "title: Read the original document.",
-      "enabled: true",
-      "description: >-",
-      "  Read the original document.",
-      "```",
-      "````",
-      "",
-      "> ```javascript",
-      "> /*",
-      "> Read the original document.",
-      "> Keep `sourceId` unchanged.",
-      "> */",
-      "> ```"
-    )
-    const source = lines.join(newline)
-    const target = await open(newline === "\n" ? "embedded-lf.md" : "embedded-crlf.md", "markdown", source)
-    const parsed = await owner.documents.parse(target.document)
-    const units = parsed.groups.flatMap((group) => group.units)
-    assert(
-      parsed.errors.length === 0 && units.filter((unit) => unit.kind === "comment").length === 6 && !units.some((unit) => unit.kind === "string"),
-      "Fenced language aliases lost comments or ignored the default string setting."
-    )
-    assert(
-      units.every((unit) => source.slice(unit.start, unit.end) === unit.text),
-      "Embedded units do not own their exact source ranges."
-    )
-    await start(target.document, units.length)
-    const snapshot = owner.browse.inspect(target.document.uri)!
-    assert(
-      snapshot.units
-        .filter((unit) => unit.kind === "comment")
-        .every((unit) => validatedText(unit.translation).includes(unit.text.includes("Read the original document.") ? "阅读原始文档。" : "保留 `sourceId` unchanged.")),
-      "Real TextMate grammars did not translate fenced JS/TS, Python, Rust or quoted multiline comments."
-    )
-    const preview = await vscode.workspace.openTextDocument(markdownPreviewUri(target.document.uri))
-    await waitFor(() => preview.getText().includes('title: "阅读原始文档。"') && preview.getText().includes("> 阅读原始文档。"), "embedded native Markdown preview")
-    assert(
-      preview.getText().includes('const value = "Read the original document.";') && preview.getText().includes('"启用": true') && preview.getText().includes("const untouched = 1;"),
-      "Fenced preview changed unrequested strings, native YAML data or executable code."
-    )
-    const stringOffset = source.indexOf('"Read the original document."') + 5
-    const stringHover = await vscode.commands.executeCommand<vscode.Hover[]>("vscode.executeHoverProvider", target.document.uri, target.document.positionAt(stringOffset))
-    assert(values(stringHover).includes("阅读原始文档。"), "Fenced string hover incorrectly depends on browse.strings.")
-    const quotedHover = await vscode.commands.executeCommand<vscode.Hover[]>(
-      "vscode.executeHoverProvider",
-      target.document.uri,
-      target.document.positionAt(source.lastIndexOf("> Read the original document.") + 5)
-    )
-    assert(
-      values(quotedHover).includes("```javascript") && values(quotedHover).includes("阅读原始文档。") && !values(quotedHover).includes("\n> "),
-      "Fenced comment hover did not use its own language or leaked outer quote prefixes."
-    )
-    const comment = units.find((unit) => unit.kind === "comment")!
-    target.editor.selection = new vscode.Selection(target.document.positionAt(comment.start + 4), target.document.positionAt(comment.start + 4))
-    assert(await vscode.commands.executeCommand("commentTranslatePlus.replacement.translate"), "Fenced comment cursor replacement was rejected by whole-document validation.")
-    assert(
-      target.document.getText() === source.slice(0, comment.start) + comment.text.replace("Read the original document.", "阅读原始文档。") + source.slice(comment.end),
-      "Fenced replacement changed its container or neighbouring code."
-    )
-    await vscode.commands.executeCommand("undo")
-    await waitFor(() => target.document.getText() === source && !target.document.isDirty, "embedded replacement undo")
-    await vscode.commands.executeCommand("commentTranslatePlus.browse.toggle")
-    await config.update("browse.comments", false, vscode.ConfigurationTarget.Global)
-    await config.update("browse.strings", true, vscode.ConfigurationTarget.Global)
-    const strings = (await owner.documents.parse(target.document)).groups.flatMap((group) => group.units)
-    assert(
-      !strings.some((unit) => unit.kind === "comment") && strings.filter((unit) => unit.kind === "string").length === 4,
-      "Fenced browse settings did not isolate strings from comments."
-    )
-    await start(target.document, strings.length)
-    assert(
-      owner.browse
-        .inspect(target.document.uri)!
-        .units.filter((unit) => unit.kind === "string")
-        .every((unit) => validatedText(unit.translation).includes("阅读原始文档。")),
-      "Enabled fenced strings were not translated."
-    )
-    assert(target.document.getText() === source && !target.document.isDirty, "Embedded reading or preview wrote to the source.")
-    await vscode.commands.executeCommand("commentTranslatePlus.browse.toggle")
-    await config.update("browse.comments", true, vscode.ConfigurationTarget.Global)
-    await config.update("browse.strings", false, vscode.ConfigurationTarget.Global)
+  } finally {
+    await config.update("terms.sources", beforeFencedTerms, vscode.ConfigurationTarget.Global)
   }
   checks.push(
     "fenced JS/TS, Python and Rust comments/optional strings, nested Markdown/YAML and quoted multiline comments share reading, hover, native preview and undoable cursor replacement under LF/CRLF"
