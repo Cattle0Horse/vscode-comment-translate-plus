@@ -17,6 +17,8 @@ interface TokenizationContext {
   readonly next: Map<string, CodeTokenizer>
 }
 
+const maxCachedDocuments = 32
+
 export class DocumentReader implements vscode.Disposable {
   readonly grammar: GrammarExtractor
   private readonly parsed = new Map<string, { version: number; promise: Promise<ParsedDocument> }>()
@@ -132,7 +134,15 @@ export class DocumentReader implements vscode.Disposable {
       const id = document.uri.toString()
       const version = document.version
       let existing = this.parsed.get(id)
-      if (existing?.version !== version) {
+      if (existing?.version === version) {
+        this.parsed.delete(id)
+        this.parsed.set(id, existing)
+        const cachedTokens = this.tokenized.get(id)
+        if (cachedTokens) {
+          this.tokenized.delete(id)
+          this.tokenized.set(id, cachedTokens)
+        }
+      } else {
         const checkCurrent = () => {
           if (document.isClosed || document.version !== version || this.parsed.get(id)?.promise !== promise) throw Error("document-stale")
         }
@@ -143,11 +153,18 @@ export class DocumentReader implements vscode.Disposable {
           .then(() => this.parseSource(source, language, checkCurrent, tokenization))
           .then((parsed) => {
             checkCurrent()
+            this.tokenized.delete(id)
             this.tokenized.set(id, tokenization.next)
+            this.pruneCaches()
             return parsed
           })
+        void promise.catch(() => {
+          if (this.parsed.get(id)?.promise === promise) this.parsed.delete(id)
+        })
         existing = { version, promise }
+        this.parsed.delete(id)
         this.parsed.set(id, existing)
+        this.pruneCaches()
       }
       parsed = await existing.promise
       if (this.parsed.get(id) !== existing || document.isClosed || document.version !== version) throw Error("document-stale")
@@ -191,6 +208,18 @@ export class DocumentReader implements vscode.Disposable {
     const lines = await tokenizer.tokenize(source, document.languageId, checkCurrent)
     checkCurrent()
     return identifierUnit(source, offset, document.languageId, sourceTokens(source, lines))
+  }
+
+  private pruneCaches(): void {
+    if (this.parsed.size <= maxCachedDocuments && this.tokenized.size <= maxCachedDocuments) return
+    const visible = new Set(vscode.window.visibleTextEditors.map((editor) => editor.document.uri.toString()))
+    for (const cache of [this.parsed, this.tokenized]) {
+      if (cache.size <= maxCachedDocuments) continue
+      for (const key of cache.keys()) {
+        if (cache.size <= maxCachedDocuments) break
+        if (!visible.has(key)) cache.delete(key)
+      }
+    }
   }
 
   invalidate(uri: vscode.Uri, options?: { readonly retainTokenization: boolean }): Promise<ParsedDocument | undefined> | undefined {

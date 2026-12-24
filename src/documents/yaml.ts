@@ -15,7 +15,9 @@ export function yamlUnits(source: string, contentStart: number, yaml: Document.P
   }
 
   function reference(range: { start: number; end: number }): ReferenceBlock {
-    const end = range.end + (source.slice(range.end).match(/^\r?\n/)?.[0].length ?? 0)
+    const next = source[range.end]
+    const newlineLength = next === "\n" ? 1 : next === "\r" && source[range.end + 1] === "\n" ? 2 : 0
+    const end = range.end + newlineLength
     return { kind: "YAML", text: source.slice(range.start, end), range: { start: range.start, end, container: contentStart } }
   }
 
@@ -82,7 +84,12 @@ export function yamlUnits(source: string, contentStart: number, yaml: Document.P
         const collection = isMap(value) || isSeq(value) ? value : undefined
         const range = collection?.range
         const flow = collection?.flow && range ? display(key?.range?.[0] ?? range[0], range[1]) : undefined
-        const colon = key?.range ? (source.slice(contentStart + key.range[1]).match(/^[\t ]*:/)?.[0].length ?? 0) : 0
+        let colon = 0
+        if (key?.range) {
+          let cursor = contentStart + key.range[1]
+          while (source[cursor] === " " || source[cursor] === "\t") cursor++
+          if (source[cursor] === ":") colon = cursor + 1 - (contentStart + key.range[1])
+        }
         const field = view ?? flow ?? (key?.range ? display(key.range[0], (isScalar(value) || isAlias(value)) && value.range ? value.range[1] : key.range[1] + colon) : undefined)
         const referenceRange = view ?? flow ?? (key?.range && range ? display(key.range[0], range[1]) : field)
         const references = referenceRange ? [reference(referenceRange), ...parents.slice().reverse()] : parents.slice().reverse()

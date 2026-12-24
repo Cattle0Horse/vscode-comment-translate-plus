@@ -40,6 +40,7 @@ export class PersistentCache {
   private upsert: StatementSync | undefined
   private erase: StatementSync | undefined
   private updateUsed: StatementSync | undefined
+  private totals: StatementSync | undefined
   private timer: ReturnType<typeof setTimeout> | undefined
   private clock = Date.now() * 1000
   private buffered = 0
@@ -59,9 +60,24 @@ export class PersistentCache {
     try {
       if (!this.database && statSync(this.path, { throwIfNoEntry: false })) reader = new DatabaseSync(this.path, { readOnly: true, timeout: 250 })
       const database = this.database ?? reader
-      const totals = database?.prepare("SELECT COUNT(*) AS count, COALESCE(SUM(bytes), 0) AS bytes FROM translations").get()
-      entries = totals ? Number(totals.count) : 0
-      bytes = totals ? Number(totals.bytes) : 0
+      if (database) {
+        let totals: Record<string, unknown> | undefined
+        if (this.totals && database === this.database) {
+          totals = this.totals.get() as Record<string, unknown> | undefined
+        } else {
+          try {
+            totals = database.prepare("SELECT count, bytes FROM stats WHERE id = 1").get() as Record<string, unknown> | undefined
+          } catch {
+            // Fall back to scanning when inspecting an older read-only database without stats.
+            totals = database.prepare("SELECT COUNT(*) AS count, COALESCE(SUM(bytes), 0) AS bytes FROM translations").get() as Record<string, unknown> | undefined
+          }
+        }
+        entries = totals ? Number(totals.count) : 0
+        bytes = totals ? Number(totals.bytes) : 0
+      } else {
+        entries = 0
+        bytes = 0
+      }
     } catch {
       // Statistics must not change storage state or report unreadable data as empty.
     } finally {
@@ -81,7 +97,7 @@ export class PersistentCache {
     if (this.closed) return
     this.cancelTimer()
     try {
-      if (!options.enabled) this.write()
+      if (!options.enabled) this.write(false)
       this.options = options
       this.failed = false
       if (!options.enabled) {
@@ -90,7 +106,7 @@ export class PersistentCache {
         return
       }
       this.open(true)
-      this.write()
+      this.write(true)
     } catch {
       this.options = options
       this.fail()
@@ -139,11 +155,11 @@ export class PersistentCache {
     this.reservations.delete(hash)
     if (!allowEviction) {
       try {
-        this.write()
+        if (this.changes.size || this.touches.size) this.write(false)
         const database = this.database!
         database.exec("BEGIN IMMEDIATE")
         try {
-          const totals = database.prepare("SELECT COUNT(*) AS count, COALESCE(SUM(bytes), 0) AS bytes FROM translations").get()!
+          const totals = this.totals!.get()!
           const previous = this.select!.get(hash)
           const reserved = [...this.reservations.values()].reduce((sum, size) => sum + size, 0)
           if (
@@ -175,8 +191,8 @@ export class PersistentCache {
     try {
       if (!allowEviction) {
         // Commit buffered foreground writes before measuring; they retain their normal LRU policy.
-        this.write()
-        const totals = this.database!.prepare("SELECT COUNT(*) AS count, COALESCE(SUM(bytes), 0) AS bytes FROM translations").get()!
+        this.write(false)
+        const totals = this.totals!.get()!
         let entries = Number(totals.count)
         let bytes = Number(totals.bytes)
         for (const [hash, size] of this.reservations) {
@@ -216,7 +232,7 @@ export class PersistentCache {
   async flush(): Promise<void> {
     this.cancelTimer()
     try {
-      this.write()
+      this.write(false)
     } catch {
       this.fail()
     }
@@ -276,16 +292,43 @@ export class PersistentCache {
         used INTEGER NOT NULL
       ) STRICT;
       CREATE INDEX IF NOT EXISTS translations_used ON translations(used, key);
+      CREATE TABLE IF NOT EXISTS stats (
+        id INTEGER PRIMARY KEY CHECK(id = 1),
+        count INTEGER NOT NULL,
+        bytes INTEGER NOT NULL
+      ) STRICT;
+      CREATE TRIGGER IF NOT EXISTS translations_stats_insert AFTER INSERT ON translations BEGIN
+        UPDATE stats SET count = count + 1, bytes = bytes + NEW.bytes WHERE id = 1;
+      END;
+      CREATE TRIGGER IF NOT EXISTS translations_stats_delete AFTER DELETE ON translations BEGIN
+        UPDATE stats SET count = count - 1, bytes = bytes - OLD.bytes WHERE id = 1;
+      END;
+      CREATE TRIGGER IF NOT EXISTS translations_stats_update AFTER UPDATE OF bytes ON translations BEGIN
+        UPDATE stats SET bytes = bytes - OLD.bytes + NEW.bytes WHERE id = 1;
+      END;
     `)
+    if (!database.prepare("SELECT 1 FROM stats WHERE id = 1").get()) {
+      database.exec("BEGIN IMMEDIATE")
+      try {
+        database.exec("INSERT OR IGNORE INTO stats (id, count, bytes) SELECT 1, COUNT(*), COALESCE(SUM(bytes), 0) FROM translations")
+        database.exec("COMMIT")
+      } catch (error) {
+        database.exec("ROLLBACK")
+        throw error
+      }
+    }
     this.select = database.prepare("SELECT text, bytes FROM translations WHERE key = ?")
     this.upsert = database.prepare("INSERT INTO translations VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET text = excluded.text, bytes = excluded.bytes, used = excluded.used")
     this.erase = database.prepare("DELETE FROM translations WHERE key = ?")
     this.updateUsed = database.prepare("UPDATE translations SET used = MAX(used, ?) WHERE key = ?")
+    this.totals = database.prepare("SELECT count, bytes FROM stats WHERE id = 1")
     return database
   }
 
-  private write(): void {
+  private write(checkCapacity = false): void {
     if (!this.database || !this.options.enabled || this.failed) return
+    const hasChanges = this.changes.size > 0
+    if (!hasChanges && !this.touches.size && !checkCapacity) return
     const database = this.database
     database.exec("BEGIN IMMEDIATE")
     try {
@@ -294,15 +337,17 @@ export class PersistentCache {
         else this.upsert!.run(hash, change.text, change.bytes, change.used)
       }
       for (const [hash, used] of this.touches) this.updateUsed!.run(used, hash)
-      const totals = database.prepare("SELECT COUNT(*) AS count, COALESCE(SUM(bytes), 0) AS bytes FROM translations").get()!
-      let count = Number(totals.count)
-      let bytes = Number(totals.bytes)
-      if (count > this.options.maxEntries || bytes > this.options.maxBytes) {
-        for (const row of database.prepare("SELECT key, bytes FROM translations ORDER BY used, key").iterate()) {
-          if (count <= Math.floor(this.options.maxEntries * 0.8) && bytes <= Math.floor(this.options.maxBytes * 0.8)) break
-          this.erase!.run(row.key!)
-          count--
-          bytes -= Number(row.bytes)
+      if (hasChanges || checkCapacity) {
+        const totals = this.totals!.get()!
+        let count = Number(totals.count)
+        let bytes = Number(totals.bytes)
+        if (count > this.options.maxEntries || bytes > this.options.maxBytes) {
+          for (const row of database.prepare("SELECT key, bytes FROM translations ORDER BY used, key").iterate()) {
+            if (count <= Math.floor(this.options.maxEntries * 0.8) && bytes <= Math.floor(this.options.maxBytes * 0.8)) break
+            this.erase!.run(row.key!)
+            count--
+            bytes -= Number(row.bytes)
+          }
         }
       }
       database.exec("COMMIT")
@@ -319,6 +364,7 @@ export class PersistentCache {
     this.upsert = undefined
     this.erase = undefined
     this.updateUsed = undefined
+    this.totals = undefined
     this.database?.close()
     this.database = undefined
   }

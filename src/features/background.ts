@@ -47,6 +47,12 @@ export class BackgroundWorkspace implements vscode.Disposable {
         const signal = AbortSignal.any([controller.signal, fileController.signal])
         this.activeFile = { uri, controller: fileController }
         try {
+          const stat = await vscode.workspace.fs.stat(uri)
+          signal.throwIfAborted()
+          if (stat.size > 2_000_000) {
+            result.skipped++
+            continue
+          }
           const document = await vscode.workspace.openTextDocument(uri)
           signal.throwIfAborted()
           if (!this.documents.supports(document)) {

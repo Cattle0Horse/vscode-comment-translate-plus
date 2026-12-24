@@ -564,3 +564,59 @@ test("a rejected background batch lets previously reserved HTTP finish and retai
   assert.equal(cache.snapshot().entries, 1, "Capacity refusal cancelled a previously admitted request.")
   await store.translate("reserved-http", { units: [input.units[0]] }, () => assert.fail("An admitted result was discarded."), new AbortController().signal)
 })
+
+test("stats triggers stay consistent across inserts, updates, raw SQL edits, touches, eviction and clear", async (t) => {
+  const disk = storage(t)
+  const cache = await disk.open({ ...options, maxEntries: 10 })
+  for (let index = 0; index < 10; index++) cache.set("stat-" + index, "译文-" + index)
+  await cache.flush()
+  const verify = () => {
+    const actual = disk.query("SELECT COUNT(*) AS count, COALESCE(SUM(bytes), 0) AS bytes FROM translations")[0]
+    const snapshot = cache.snapshot()
+    assert.equal(snapshot.entries, Number(actual.count))
+    assert.equal(snapshot.bytes, Number(actual.bytes))
+  }
+  verify()
+  // Touch-only flush updates recency without losing or corrupting stats.
+  await cache.get("stat-0")
+  await cache.flush()
+  verify()
+  // Replacement with different byte length updates stats bytes exactly.
+  cache.set("stat-1", "更长的替换译文".repeat(5))
+  await cache.flush()
+  verify()
+  // Raw SQL mutation keeps stats synchronized via triggers.
+  disk.execute("UPDATE translations SET bytes = bytes + 10 WHERE key = (SELECT key FROM translations LIMIT 1)")
+  verify()
+  // Eviction keeps stats synchronized.
+  cache.set("stat-10", "触发淘汰")
+  await cache.flush()
+  assert.equal(cache.snapshot().entries, 8)
+  verify()
+  // Explicit clear resets stats to zero.
+  await cache.clear()
+  assert.equal(cache.snapshot().entries, 0)
+  assert.equal(cache.snapshot().bytes, 0)
+  verify()
+})
+
+test("snapshot falls back cleanly for a legacy database lacking the stats table", async (t) => {
+  const disk = storage(t)
+  disk.execute(`
+    CREATE TABLE translations (
+      key TEXT PRIMARY KEY NOT NULL,
+      text TEXT NOT NULL,
+      bytes INTEGER NOT NULL CHECK(bytes >= 64),
+      used INTEGER NOT NULL
+    ) STRICT;
+    INSERT INTO translations VALUES ('${"a".repeat(64)}', 'legacy', 70, 1);
+  `)
+  const cache = await disk.open({ ...options, enabled: false })
+  const snapshot = cache.snapshot()
+  assert.equal(snapshot.entries, 1)
+  assert.equal(snapshot.bytes, 70)
+  // Re-opening with writes enabled creates and initializes stats from existing rows.
+  await cache.configure(options)
+  assert.equal(cache.snapshot().entries, 1)
+  assert.equal(cache.snapshot().bytes, 70)
+})

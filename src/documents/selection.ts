@@ -2,13 +2,26 @@ import type { TextUnit } from "../model/document.ts"
 import { parseMarkdown } from "./markdown.ts"
 import { translatedMarkdown } from "./presentation.ts"
 import { sourceReferences } from "./references.ts"
+import { markdownLinkLabels } from "./tree.ts"
+
+function documentLinkLabels(source: string): readonly string[] {
+  let bodyStart = 0
+  const opening = source.match(/^\uFEFF?---[\t ]*\r?\n/)
+  if (opening) {
+    const delimiter = /^---[\t ]*\r?$/gm
+    delimiter.lastIndex = opening[0].length
+    const closing = delimiter.exec(source)
+    if (closing) bodyStart = closing.index + closing[0].length
+  }
+  return markdownLinkLabels(source.slice(bodyStart))
+}
 
 /** Capture one selected range; only parser-owned prose ranges become translation items. */
 export function prepareSelection(source: string, start: number, end: number, format: TextUnit["format"], language: string) {
   const target: TextUnit = { id: "selection", start, end, text: source.slice(start, end), format }
   const parsed =
     format === "markdown"
-      ? parseMarkdown(target.text, parseMarkdown(source).linkLabels)
+      ? parseMarkdown(target.text, documentLinkLabels(source))
       : { source: target.text, groups: [{ start: 0, end: target.text.length, units: [{ ...target, start: 0, end: target.text.length }] }], errors: [] }
   const units = parsed.groups.flatMap((group) => group.units)
   const input = units.map((unit) => {

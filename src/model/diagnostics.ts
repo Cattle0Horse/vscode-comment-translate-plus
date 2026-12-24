@@ -15,6 +15,7 @@ const cancellationDescriptions = {
   "configuration-changed": "翻译配置已变化",
   retranslation: "重新翻译替代旧请求",
   "hover-target-changed": "悬停目标已变化",
+  "hover-cancelled": "悬停已取消",
   "preview-refreshed": "预览刷新替代旧请求",
   "preview-closed": "译文预览已关闭",
   "extension-disposed": "扩展已释放",

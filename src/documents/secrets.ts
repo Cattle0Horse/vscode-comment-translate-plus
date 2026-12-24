@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { ModelRetry, TranslationFailure } from "../model/diagnostics.ts"
 import { lintSource } from "@secretlint/core"
 import { rules } from "@secretlint/secretlint-rule-preset-recommend"
@@ -10,16 +11,35 @@ const scannerRules = rules
   .filter((rule) => rule.meta.id !== "@secretlint/secretlint-rule-filter-comments")
   .map((rule) => ({ id: rule.meta.id, rule, options: rule.meta.id === "@secretlint/secretlint-rule-aws" ? { enableIDScanRule: true } : {} }))
 
+// Cache only digests of clean inputs so credentials and raw source text never stay in memory.
+const maxCleanDigests = 2048
+const cleanDigests = new Set<string>()
+
+function digestText(content: string): string {
+  return createHash("sha256").update(content).digest("hex")
+}
+
 /** Consume reported credential data locally; diagnostics never leave this adapter. */
 export async function sensitiveValues(texts: readonly string[], known: readonly string[] = []): Promise<readonly string[]> {
   const values = new Set(known.filter(Boolean))
   for (const content of new Set(texts.filter(Boolean))) {
+    const digest = digestText(content)
+    if (cleanDigests.has(digest)) {
+      cleanDigests.delete(digest)
+      cleanDigests.add(digest)
+      continue
+    }
     const result = await lintSource({
       source: { content, contentType: "text", filePath: "translation.txt" },
       options: { noPhysicFilePath: true, maskSecrets: false, config: { rules: scannerRules } }
     }).catch(() => {
       throw new TranslationFailure("service-secret-scan-failed", false, { reason: "本地敏感内容检测未能完成，未发送请求。" })
     })
+    if (!result.messages.length) {
+      cleanDigests.add(digest)
+      while (cleanDigests.size > maxCleanDigests) cleanDigests.delete(cleanDigests.values().next().value!)
+      continue
+    }
     for (const message of result.messages) {
       const [start, end] = message.range
       if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start || end > content.length) throw Error("service-secret-scan-failed")
@@ -49,6 +69,7 @@ function valuePattern(values: readonly string[]): RegExp | undefined {
 
 /** References, diagnostics and rendered prompts have no values to restore. */
 export function redactSensitiveText(text: string, known: readonly string[] = []): string {
+  if (!text || !known.length) return text
   const pattern = valuePattern(known.filter(Boolean))
   return pattern ? text.replace(pattern, (value, secret: string | undefined) => (secret === undefined ? value : "[REDACTED]")) : text
 }

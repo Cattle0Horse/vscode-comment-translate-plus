@@ -207,6 +207,7 @@ export class TranslationRuntime implements vscode.Disposable {
     background = false
   ): Promise<ReadonlyMap<string, TranslationValue>> {
     if (this.disposed) throw Error("extension-disposed")
+    if (this.translating === 0) this.refreshPriorities()
     const version = document.version
     this.translating++
     this.progressChanged()
@@ -225,6 +226,7 @@ export class TranslationRuntime implements vscode.Disposable {
         }
       }
       signal.throwIfAborted()
+      const sensitive = units.flatMap((unit) => unit.sensitiveValues ?? [])
       return await this.store.translate(
         configured.identity,
         { units },
@@ -237,15 +239,7 @@ export class TranslationRuntime implements vscode.Disposable {
             accepted,
             {
               details: this.log.detailsEnabled || this.fileLog.enabled,
-              emit: (event) =>
-                this.logTranslation(
-                  event,
-                  configured,
-                  document,
-                  version,
-                  batch,
-                  units.flatMap((unit) => unit.sensitiveValues ?? [])
-                )
+              emit: (event) => this.logTranslation(event, configured, document, version, batch, sensitive)
             },
             interests,
             priority,

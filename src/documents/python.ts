@@ -66,6 +66,8 @@ interface LiteralSyntax {
 
 const escapes: Readonly<Record<string, string>> = { n: "\n", r: "\r", t: "\t", a: "\x07", b: "\b", f: "\f", v: "\v", "\\": "\\", '"': '"', "'": "'" }
 const encodedEscapes: Readonly<Record<string, string>> = Object.fromEntries(Object.entries(escapes).map(([code, value]) => [value, "\\" + code]))
+const hexEscapePattern = /\\(?:x([\da-fA-F]{2})|u([\da-fA-F]{4})|U([\da-fA-F]{8})|([0-7]{1,3}))/uy
+const namedEscapePattern = /\\N\{[^}]+\}/uy
 
 /** Decode without evaluating Python or interpreting f-string expressions. */
 function decode(text: string, raw: boolean, formatted: boolean, expressions: readonly string[], emit: (value: string, start: number, end: number, protectedToken: boolean) => void): void {
@@ -86,7 +88,8 @@ function decode(text: string, raw: boolean, formatted: boolean, expressions: rea
     }
     if (!raw && text[cursor] === "\\" && cursor + 1 < text.length) {
       const next = text[cursor + 1]
-      const hex = text.slice(cursor).match(/^\\(?:x([\da-fA-F]{2})|u([\da-fA-F]{4})|U([\da-fA-F]{8})|([0-7]{1,3}))/u)
+      hexEscapePattern.lastIndex = cursor
+      const hex = hexEscapePattern.exec(text)
       if (hex) {
         const value = Number.parseInt(hex[1] ?? hex[2] ?? hex[3] ?? hex[4], hex[4] ? 8 : 16)
         if (value > 0x10ffff) throw Error("translation-structure-invalid")
@@ -104,7 +107,8 @@ function decode(text: string, raw: boolean, formatted: boolean, expressions: rea
         continue
       }
       // Named Unicode escapes require Python's Unicode database. Keep their spelling native.
-      const named = text.slice(cursor).match(/^\\N\{[^}]+\}/u)?.[0]
+      namedEscapePattern.lastIndex = cursor
+      const named = namedEscapePattern.exec(text)?.[0]
       if (named) {
         cursor += named.length
         emit(named, start, cursor, true)

@@ -37,6 +37,10 @@ export class BrowseWorkspace implements vscode.Disposable {
     return this.sessions.has(uri.toString())
   }
 
+  get hasSessions(): boolean {
+    return this.sessions.size > 0
+  }
+
   toggle(): Promise<void> | void {
     const document = vscode.window.activeTextEditor?.document
     if (!document) return

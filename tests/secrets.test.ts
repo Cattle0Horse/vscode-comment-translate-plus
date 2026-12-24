@@ -167,3 +167,12 @@ test("library assignment findings hide the complete credential in prose and deta
   const sent = JSON.stringify(fixture.seen)
   assert.ok(!sent.includes(secret.slice(0, 16)) && !sent.includes(secret.slice(-16)), "A reported assignment range leaked a credential prefix or suffix.")
 })
+
+test("clean digest cache skips repeat scans while credentials are never cached as clean", async () => {
+  const clean = "Ordinary synthetic paragraph for digest caching."
+  assert.deepEqual(await sensitiveValues([clean]), [])
+  assert.deepEqual(await sensitiveValues([clean]), [])
+  const credential = "ghp_" + "Cd34".repeat(9)
+  assert.ok((await sensitiveValues([credential])).includes(credential))
+  assert.ok((await sensitiveValues([credential])).includes(credential))
+})

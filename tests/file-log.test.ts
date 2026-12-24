@@ -94,3 +94,21 @@ test("home-relative log paths write into the supplied home without a workspace a
     ["~/", "~\\"]
   )
 })
+
+test("bounded queue drops excess burst entries and reports drop count when draining resumes", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "ctp-log-burst-"))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const path = join(directory, "burst.jsonl")
+  const log = new FileLog(() => assert.fail("Unexpected burst log failure"))
+  log.configure(path)
+  for (let index = 0; index < 2100; index++) log.record({ kind: "diagnostic", index })
+  await log.close()
+  const records = (await readFile(path, "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line))
+  const dropped = records.filter((record) => record.kind === "log-dropped").reduce((sum, record) => sum + Number(record.count), 0)
+  const diagnostics = records.filter((record) => record.kind === "diagnostic").length
+  assert.ok(dropped > 0, "Expected burst exceeding queue bound to record dropped count.")
+  assert.equal(diagnostics + dropped, 2100)
+})

@@ -156,7 +156,8 @@ class TranslationRun {
       if (!unit.wanted) continue
       await unit.prepare(collisions)
       this.combined.throwIfAborted()
-      collisions += "\n" + (unit.prepared?.text.match(/<REDACTED\d+_/gu)?.join("\n") ?? "")
+      const redacted = unit.prepared?.text.match(/<REDACTED\d+_/gu)
+      if (redacted?.length) collisions += "\n" + redacted.join("\n")
       if (unit.translation !== undefined) this.deliver(unit)
       else if (!unit.prepared!.needsTranslation) this.publish(unit, unit.prepared!.text)
     }

@@ -190,6 +190,9 @@ export function translatedMarkdown(document: ParsedDocument, translations: Reado
   return renderMarkdown(document, translations).text
 }
 
+const sourceShapeCache = new WeakMap<ParsedDocument, { plain?: string; embedded?: string }>()
+const loadingEndCache = new WeakMap<ParsedDocument, ReadonlyMap<number, number>>()
+
 /** Validate the assembled document too: individually valid cells or list items can change their parent structure. */
 function validatedMarkdown(document: ParsedDocument, translations: ReadonlyMap<string, string>): string {
   const units = document.groups.flatMap((group) => group.units)
@@ -226,8 +229,14 @@ function validatedMarkdown(document: ParsedDocument, translations: ReadonlyMap<s
   // Only the assembler can permit fence-body changes: every edit above owns a validated unit.
   const embedded = units.some((unit) => unit.projection?.kind === "container")
   const linkLabels = document.linkLabels
-  if (JSON.stringify(markdownDocumentShape(document.source, embedded, linkLabels)) !== JSON.stringify(markdownDocumentShape(translated, embedded, linkLabels)))
-    throw Error("translation-structure-invalid")
+  let cachedShapes = sourceShapeCache.get(document)
+  if (!cachedShapes) {
+    cachedShapes = {}
+    sourceShapeCache.set(document, cachedShapes)
+  }
+  const shapeKey = embedded ? "embedded" : "plain"
+  const sourceShape = (cachedShapes[shapeKey] ??= JSON.stringify(markdownDocumentShape(document.source, embedded, linkLabels)))
+  if (sourceShape !== JSON.stringify(markdownDocumentShape(translated, embedded, linkLabels))) throw Error("translation-structure-invalid")
   return translated
 }
 
@@ -248,28 +257,40 @@ export function progressiveMarkdown(document: ParsedDocument, translations: Read
     }
   const bodyStart = document.groups.find((group) => group.units.some((unit) => unit.format === "markdown"))?.start
   if (pendingEnds.size && bodyStart !== undefined) {
-    const start = bodyStart
+    let adjustedEnds = loadingEndCache.get(document)
+    if (!adjustedEnds) {
+      const start = bodyStart
+      const mapping = new Map<number, number>()
 
-    function visit(node: MarkdownNode): void {
-      let nodeEnd = node.to
-      while (nodeEnd > node.from && /[\r\n]/.test(document.source[start + nodeEnd - 1])) nodeEnd--
-      const sourceEnd = start + nodeEnd
-      if (pendingEnds.has(sourceEnd) && (["Paragraph", "Task", "TableCell"].includes(node.name) || /^(?:ATX|Setext)Heading[1-6]$/.test(node.name))) {
-        const last = node.lastChild
-        let end = nodeEnd
-        if (last?.name === "HardBreak" && last.to === node.to) end = last.from
-        else if (node.name.startsWith("SetextHeading") && last) {
-          end = last.from
-          while (end > node.from && /[\r\n\t ]/.test(document.source[start + end - 1])) end--
-        } else if (node.name.startsWith("ATXHeading") && last?.name === "HeaderMark" && last.from !== node.firstChild?.from) end = last.from
-        while (end > node.from && /[\t ]/.test(document.source[start + end - 1])) end--
-        points.delete(sourceEnd)
-        points.set(start + end, " " + icon)
+      function visit(node: MarkdownNode): void {
+        let nodeEnd = node.to
+        while (nodeEnd > node.from && /[\r\n]/.test(document.source[start + nodeEnd - 1])) nodeEnd--
+        const sourceEnd = start + nodeEnd
+        if (["Paragraph", "Task", "TableCell"].includes(node.name) || /^(?:ATX|Setext)Heading[1-6]$/.test(node.name)) {
+          const last = node.lastChild
+          let end = nodeEnd
+          if (last?.name === "HardBreak" && last.to === node.to) end = last.from
+          else if (node.name.startsWith("SetextHeading") && last) {
+            end = last.from
+            while (end > node.from && /[\r\n\t ]/.test(document.source[start + end - 1])) end--
+          } else if (node.name.startsWith("ATXHeading") && last?.name === "HeaderMark" && last.from !== node.firstChild?.from) end = last.from
+          while (end > node.from && /[\t ]/.test(document.source[start + end - 1])) end--
+          mapping.set(sourceEnd, start + end)
+        }
+        for (const child of children(node)) visit(child)
       }
-      for (const child of children(node)) visit(child)
-    }
 
-    visit(markdownTree(document.source.slice(bodyStart)).topNode)
+      visit(markdownTree(document.source.slice(bodyStart)).topNode)
+      adjustedEnds = mapping
+      loadingEndCache.set(document, adjustedEnds)
+    }
+    for (const sourceEnd of pendingEnds) {
+      const adjusted = adjustedEnds.get(sourceEnd)
+      if (adjusted !== undefined && adjusted !== sourceEnd) {
+        points.delete(sourceEnd)
+        points.set(adjusted, " " + icon)
+      }
+    }
   }
   const chunks: string[] = []
   let cursor = 0

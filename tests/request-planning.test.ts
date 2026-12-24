@@ -105,3 +105,66 @@ test("later batches exclude abandoned units while retaining the request item lim
   assert.ok(!requests.flat().includes(units[3].text), "An abandoned unit remained in the compiled HTTP payload.")
   assert.deepEqual(result.map((item) => item.id).sort(), ["0", "1", "2", "4"])
 })
+
+test("BatchPolicy binary search matches character budget, semantic scope, and oversized unit boundaries", async (t) => {
+  const fixture = await chatFixture(t, (_body, items) => items.join("\n%%\n"))
+  const { BatchPolicy } = await import("../src/translation/planning.ts")
+  const { TranslationUnit } = await import("../src/translation/unit.ts")
+  const { getProvider } = await import("../src/translation/providers/index.ts")
+  const settings: ServiceSettings = {
+    ...fixture.settings,
+    systemPrompt: "",
+    userPrompt: "${content}",
+    includeContext: false,
+    maxContextCharacters: 0,
+    maxItemsPerRequest: 20,
+    initialItemsPerRequest: 20,
+    maxRequestCharacters: 400,
+    initialRequestCharacters: 300,
+    adaptiveBatching: true,
+    batchBySemanticScope: true
+  }
+  const provider = getProvider(settings.provider)
+  const makeUnits = async (count: number, length: number, scope = "s0") => {
+    const units = Array.from({ length: count }, (_, index) => ({
+      id: "u" + index,
+      text: "Word ".repeat(Math.ceil(length / 5)).slice(0, length),
+      start: index * (length + 1),
+      end: index * (length + 1) + length,
+      format: "text" as const,
+      scope
+    }))
+    const prepared = await prepareInput(settings, { units })
+    return Promise.all(
+      prepared.units.map(async (source) => {
+        const unit = new TranslationUnit(source, settings, provider)
+        await unit.prepare("")
+        return unit
+      })
+    )
+  }
+  const policy = new BatchPolicy(settings, provider)
+  // Soft character target (300) caps batch before maxItems (20).
+  const targetBatch = await policy.plan(await makeUnits(20, 40))
+  assert.equal(targetBatch.kind, "ready")
+  assert.equal(targetBatch.reason, "达到请求字符目标")
+  assert.ok(targetBatch.compiled.request.characters <= 300)
+  // Verify adding one more unit exceeds the soft character target.
+  const all = await makeUnits(20, 40)
+  const next = await policy.compile(all.slice(0, targetBatch.units.length + 1))
+  assert.ok(next.request.characters > 300)
+  // Semantic scope change caps the batch before budget.
+  const mixed = [...(await makeUnits(2, 20, "a")), ...(await makeUnits(2, 20, "b"))]
+  const scoped = await policy.plan(mixed)
+  assert.equal(scoped.kind, "ready")
+  assert.equal(scoped.units.length, 2)
+  assert.equal(scoped.reason, "语义范围变化")
+  // Single unit exceeding hard budget returns oversized.
+  const oversized = await policy.plan(await makeUnits(1, 500))
+  assert.equal(oversized.kind, "oversized")
+  // Single unit between soft target (300) and hard max (400) is still admitted as ready.
+  const between = await policy.plan(await makeUnits(2, 350))
+  assert.equal(between.kind, "ready")
+  assert.equal(between.units.length, 1)
+  assert.equal(between.reason, "达到请求字符上限")
+})

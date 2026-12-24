@@ -77,7 +77,9 @@ export function parseMarkdown(source: string, linkLabels?: readonly string[]): P
 
   function reference(kind: string, node: { from: number; to: number }, container: number): ReferenceBlock {
     const start = startWithPrefix(source, bodyStart + node.from)
-    const end = bodyStart + node.to + (body.slice(node.to).match(/^\r?\n/)?.[0].length ?? 0)
+    const next = body[node.to]
+    const newlineLength = next === "\n" ? 1 : next === "\r" && body[node.to + 1] === "\n" ? 2 : 0
+    const end = bodyStart + node.to + newlineLength
     return { kind, text: source.slice(start, end), range: { start, end, container } }
   }
 

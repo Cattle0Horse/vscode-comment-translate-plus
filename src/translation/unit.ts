@@ -9,6 +9,8 @@ import type { ServiceSettings } from "./settings.ts"
 import type { TranslationProvider } from "./providers/protocol.ts"
 import { protectSensitiveText, sensitiveValues } from "../documents/secrets.ts"
 
+const englishLanguageNames = new Intl.DisplayNames(["en"], { type: "language" })
+
 export class TranslationUnit {
   prepared?: ReturnType<typeof prepareTranslation>
   translation?: TranslationValue
@@ -124,8 +126,7 @@ export class TranslationUnit {
     if (unchanged && (this.languageReviewed || this.attempts >= this.settings.maxTranslationAttempts)) return
     const evidence = unlikelyTargetLanguage(text, this.settings.targetLanguage)
     if (!evidence) return
-    const names = new Intl.DisplayNames(["en"], { type: "language" })
-    const languageName = (code: string): string => (Object.hasOwn(this.settings.languageNames, code) ? this.settings.languageNames[code] : names.of(code)!)
+    const languageName = (code: string): string => (Object.hasOwn(this.settings.languageNames, code) ? this.settings.languageNames[code] : englishLanguageNames.of(code)!)
     const targetLanguage = languageName(this.settings.targetLanguage.trim())
     const review = new ModelRetry(
       {

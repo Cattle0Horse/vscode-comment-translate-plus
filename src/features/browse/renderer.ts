@@ -43,6 +43,8 @@ export class BrowseRenderer implements vscode.Disposable, vscode.CodeLensProvide
   private readonly subscriptions: vscode.Disposable[]
   private readonly loading: vscode.TextEditorDecorationType
   private readonly resolved = new Map<string, { version: number; lines: Set<number> }>()
+  private readonly painted = new Set<vscode.TextEditor>()
+  private readonly displayCache = new WeakMap<BrowseSnapshot, { readonly version: number; readonly tabSize: number; readonly items: readonly DisplayUnit[] }>()
   private suppressedLensLines = new Map<vscode.TextDocument, Set<number>>()
 
   constructor(
@@ -60,10 +62,13 @@ export class BrowseRenderer implements vscode.Disposable, vscode.CodeLensProvide
     this.subscriptions = [
       vscode.languages.registerCodeLensProvider("*", this),
       vscode.window.onDidChangeTextEditorSelection((event) => {
-        if (displayMode(event.textEditor.document.uri) !== "inplace") return
+        if (!this.snapshot(event.textEditor.document.uri) || displayMode(event.textEditor.document.uri) !== "inplace") return
         this.schedule(false)
       }),
-      vscode.window.onDidChangeTextEditorVisibleRanges(() => this.schedule(false)),
+      vscode.window.onDidChangeTextEditorVisibleRanges(() => {
+        if (!this.painted.size && !vscode.window.visibleTextEditors.some((editor) => this.snapshot(editor.document.uri))) return
+        this.schedule(false)
+      }),
       vscode.workspace.onDidChangeConfiguration((event) => {
         if (["editor.codeLens", "editor.fontSize", "editor.lineHeight", "editor.codeLensFontSize"].some((key) => event.affectsConfiguration(key))) {
           this.resolved.clear()
@@ -76,33 +81,39 @@ export class BrowseRenderer implements vscode.Disposable, vscode.CodeLensProvide
     ]
   }
 
-  private units(document: vscode.TextDocument, snapshot: BrowseSnapshot | undefined, ranges?: readonly { start: number; end: number }[]): DisplayUnit[] {
-    if (snapshot?.version !== document.version) return []
-    const units = ranges
-      ? snapshot.units.filter((unit) => {
-          const bounds = unit.display ?? unit
-          return ranges.some((range) => bounds.start <= range.end && bounds.end >= range.start)
-        })
-      : snapshot.units
+  private units(document: vscode.TextDocument, snapshot: BrowseSnapshot | undefined, ranges?: readonly { start: number; end: number }[]): readonly DisplayUnit[] {
+    if (!snapshot || snapshot.version !== document.version) return []
     const tabSize = Number(vscode.workspace.getConfiguration("editor", document.uri).get("tabSize", 4))
-    return displayTranslations(document.getText(), units)
-      .map((unit) => {
-        const position = document.positionAt(unit.start)
-        const first = unit.text.split(/\r?\n/, 1)[0]
-        const stripped = unit.format === "yaml" ? first.trimStart() : readingText(first, { ...unit.source, text: first })
-        const index = first.indexOf(stripped)
-        const prefix = document.lineAt(position.line).text.slice(0, position.character) + first.slice(0, stripped && index >= 0 ? index : (first.match(/^\s*/)?.[0].length ?? 0))
-        const column = [...prefix].reduce((column, character) => (character === "\t" ? column + tabSize - (column % tabSize) : column + 1), 0)
-        return { unit, text: readingText(unit.translation, unit.candidate ? unit : unit.source), column, nextLine: document.positionAt(unit.end).line + 1 }
-      })
-      .filter((item) => !!item.text)
+    let cached = this.displayCache.get(snapshot)
+    if (!cached || cached.version !== document.version || cached.tabSize !== tabSize) {
+      const items = displayTranslations(document.getText(), snapshot.units)
+        .map((unit) => {
+          const position = document.positionAt(unit.start)
+          const first = unit.text.split(/\r?\n/, 1)[0]
+          const stripped = unit.format === "yaml" ? first.trimStart() : readingText(first, { ...unit.source, text: first })
+          const index = first.indexOf(stripped)
+          const prefix = document.lineAt(position.line).text.slice(0, position.character) + first.slice(0, stripped && index >= 0 ? index : (first.match(/^\s*/)?.[0].length ?? 0))
+          const column = [...prefix].reduce((column, character) => (character === "\t" ? column + tabSize - (column % tabSize) : column + 1), 0)
+          return { unit, text: readingText(unit.translation, unit.candidate ? unit : unit.source), column, nextLine: document.positionAt(unit.end).line + 1 }
+        })
+        .filter((item) => !!item.text)
+      cached = { version: document.version, tabSize, items }
+      this.displayCache.set(snapshot, cached)
+    }
+    if (!ranges) return cached.items
+    return cached.items.filter(({ unit }) => {
+      const bounds = unit.display ?? unit
+      return ranges.some((range) => bounds.start <= range.end && bounds.end >= range.start)
+    })
   }
 
   provideCodeLenses(document: vscode.TextDocument): vscode.CodeLens[] {
+    const snapshot = this.snapshot(document.uri)
+    if (!snapshot || snapshot.version !== document.version || !snapshot.units.length) return []
     if (displayMode(document.uri) !== "contrast") return []
     const suppressed = this.suppressedLensLines.get(document)
     const lines = new Set(
-      this.units(document, this.snapshot(document.uri))
+      this.units(document, snapshot)
         .map((item) => item.nextLine)
         .filter((line) => line < document.lineCount && !suppressed?.has(line))
     )
@@ -128,11 +139,14 @@ export class BrowseRenderer implements vscode.Disposable, vscode.CodeLensProvide
   }
 
   private paintVisibleEditors(): boolean {
+    const visibleEditors = vscode.window.visibleTextEditors
+    const visibleSet = new Set(visibleEditors)
+    for (const editor of this.painted) if (!visibleSet.has(editor)) this.painted.delete(editor)
     const suppressed = new Map<vscode.TextDocument, Set<number>>()
-    const views = vscode.window.visibleTextEditors.map((editor) => {
+    const views = visibleEditors.map((editor) => {
       const { document, visibleRanges } = editor
       const snapshot = this.snapshot(document.uri)
-      const mode = displayMode(document.uri)
+      const mode = snapshot || this.painted.has(editor) ? displayMode(document.uri) : "contrast"
       const foldedRows = new Set<number>()
       if (mode === "contrast" && snapshot?.units.length) {
         for (let index = 1; index < visibleRanges.length; index++) {
@@ -170,7 +184,10 @@ export class BrowseRenderer implements vscode.Disposable, vscode.CodeLensProvide
         return previous?.size !== lines.size || [...lines].some((line) => !previous.has(line))
       })
     this.suppressedLensLines = suppressed
-    for (const { editor, snapshot, mode, visibleRanges, foldedRows } of views) this.paint(editor, snapshot, mode, visibleRanges, foldedRows)
+    for (const { editor, snapshot, mode, visibleRanges, foldedRows } of views) {
+      if (!snapshot && !this.painted.has(editor)) continue
+      this.paint(editor, snapshot, mode, visibleRanges, foldedRows)
+    }
     return changed
   }
 
@@ -229,30 +246,32 @@ export class BrowseRenderer implements vscode.Disposable, vscode.CodeLensProvide
       this.resolved.delete(editor.document.uri.toString())
       editor.setDecorations(this.contrast, [])
       editor.setDecorations(this.tail, [])
-      editor.setDecorations(
-        this.inplace,
-        units.flatMap(({ unit }) => {
-          const range = new vscode.Range(editor.document.positionAt(unit.start), editor.document.positionAt(unit.end))
-          if (editor.selections.some((selection) => !!range.intersection(selection))) return []
-          return [
-            {
-              range,
-              hoverMessage: new vscode.MarkdownString().appendCodeblock(hoverTranslationText(unit.translation)),
-              renderOptions: {
-                before: {
-                  contentText: unit.kind === "string" ? readingText(unit.translation, unit.source) : translationDisplayText(unit.translation, unit.format).replace(/\s*\r?\n\s*/g, " ")
-                }
+      const inplace = units.flatMap(({ unit }) => {
+        const range = new vscode.Range(editor.document.positionAt(unit.start), editor.document.positionAt(unit.end))
+        if (editor.selections.some((selection) => !!range.intersection(selection))) return []
+        return [
+          {
+            range,
+            hoverMessage: new vscode.MarkdownString().appendCodeblock(hoverTranslationText(unit.translation)),
+            renderOptions: {
+              before: {
+                contentText: unit.kind === "string" ? readingText(unit.translation, unit.source) : translationDisplayText(unit.translation, unit.format).replace(/\s*\r?\n\s*/g, " ")
               }
             }
-          ]
-        })
-      )
+          }
+        ]
+      })
+      editor.setDecorations(this.inplace, inplace)
+      if (lines.length || inplace.length) this.painted.add(editor)
+      else this.painted.delete(editor)
       return
     }
     editor.setDecorations(this.inplace, [])
     if (!vscode.workspace.getConfiguration("editor", editor.document.uri).get<boolean>("codeLens", true)) {
       editor.setDecorations(this.contrast, [])
       editor.setDecorations(this.tail, [])
+      if (lines.length) this.painted.add(editor)
+      else this.painted.delete(editor)
       return
     }
     if (!units.length) this.resolved.delete(editor.document.uri.toString())
@@ -278,6 +297,8 @@ export class BrowseRenderer implements vscode.Disposable, vscode.CodeLensProvide
     }
     editor.setDecorations(this.contrast, contrast)
     editor.setDecorations(this.tail, tail)
+    if (lines.length || contrast.length || tail.length) this.painted.add(editor)
+    else this.painted.delete(editor)
   }
 
   dispose(): void {
@@ -285,6 +306,7 @@ export class BrowseRenderer implements vscode.Disposable, vscode.CodeLensProvide
     if (this.timer !== undefined) clearTimeout(this.timer)
     this.timer = undefined
     this.resolved.clear()
+    this.painted.clear()
     this.suppressedLensLines.clear()
     this.contrast.dispose()
     this.tail.dispose()

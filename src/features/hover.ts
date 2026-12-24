@@ -40,6 +40,10 @@ export class TranslationHover implements vscode.Disposable, vscode.HoverProvider
     const key = uri + ":" + version + ":" + document.offsetAt(position)
     if (this.guards.has(key) || token.isCancellationRequested) return
     const controller = new AbortController()
+    let cancelTimer: ReturnType<typeof setTimeout> | undefined
+    const cancellation = token.onCancellationRequested(() => {
+      cancelTimer ??= setTimeout(() => controller.abort("hover-cancelled"), 200)
+    })
     const request: PendingHover = { controller }
     const active = this.pending.get(uri) ?? new Set()
     active.add(request)
@@ -174,6 +178,8 @@ export class TranslationHover implements vscode.Disposable, vscode.HoverProvider
       const code = this.translations.diagnose(error, document.uri)
       return new vscode.Hover(new vscode.MarkdownString("[注释翻译+]\n\n").appendText(describeError(code)), new vscode.Range(position, position))
     } finally {
+      clearTimeout(cancelTimer)
+      cancellation.dispose()
       active.delete(request)
       if (!active.size) this.pending.delete(uri)
     }

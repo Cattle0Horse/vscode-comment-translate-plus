@@ -27,6 +27,7 @@ export class MarkdownPreview implements vscode.FileSystemProvider, vscode.Dispos
   readonly onDidChangeFile = this.changes.event
   private readonly registration = vscode.workspace.registerFileSystemProvider(scheme, this, { isReadonly: true })
   private readonly opened: vscode.Disposable
+  private readonly tabs: vscode.Disposable
 
   constructor(
     private readonly documents: DocumentReader,
@@ -38,6 +39,22 @@ export class MarkdownPreview implements vscode.FileSystemProvider, vscode.Dispos
       const view = this.views.get(this.source(document.uri).toString())
       // A cache hit can finish before the initial read becomes an open document.
       if (view?.uri.toString() === document.uri.toString() && document.getText() !== view.text) this.publish(view, view.text)
+    })
+    this.tabs = vscode.window.tabGroups.onDidChangeTabs((event) => {
+      const closed: vscode.Uri[] = []
+      for (const tab of event.closed) {
+        const uri = tab.input instanceof vscode.TabInputCustom || tab.input instanceof vscode.TabInputText ? tab.input.uri : undefined
+        if (uri?.scheme === scheme) closed.push(uri)
+      }
+      if (!closed.length) return
+      const open = new Set<string>()
+      for (const group of vscode.window.tabGroups.all) {
+        for (const tab of group.tabs) {
+          const uri = tab.input instanceof vscode.TabInputCustom || tab.input instanceof vscode.TabInputText ? tab.input.uri : undefined
+          if (uri?.scheme === scheme) open.add(uri.toString())
+        }
+      }
+      for (const uri of closed) if (!open.has(uri.toString())) this.close(uri)
     })
   }
 
@@ -174,7 +191,7 @@ export class MarkdownPreview implements vscode.FileSystemProvider, vscode.Dispos
     const source = this.source(uri)
     if (uri.path === source.path) {
       const view = this.view(source)
-      return { type: vscode.FileType.File, ctime: 0, mtime: view.mtime, size: new TextEncoder().encode(view.text).length, permissions: vscode.FilePermission.Readonly }
+      return { type: vscode.FileType.File, ctime: 0, mtime: view.mtime, size: Buffer.byteLength(view.text, "utf8"), permissions: vscode.FilePermission.Readonly }
     }
     return vscode.workspace.fs.stat(this.resource(uri))
   }
@@ -212,6 +229,7 @@ export class MarkdownPreview implements vscode.FileSystemProvider, vscode.Dispos
     for (const view of this.views.values()) view.controller?.abort("extension-disposed")
     this.views.clear()
     this.opened.dispose()
+    this.tabs.dispose()
     this.registration.dispose()
     this.changes.dispose()
   }

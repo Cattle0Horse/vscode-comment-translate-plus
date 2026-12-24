@@ -78,8 +78,8 @@ export class Application implements vscode.Disposable {
       vscode.window.onDidChangeVisibleTextEditors(refresh),
       vscode.window.tabGroups.onDidChangeTabs(refresh),
       vscode.window.onDidChangeTextEditorVisibleRanges(() => {
-        this.translations.refreshPriorities()
-        this.browse.refreshVisible()
+        if (this.translations.isWorking) this.translations.refreshPriorities()
+        if (this.browse.hasSessions) this.browse.refreshVisible()
       }),
       vscode.workspace.onDidCloseTextDocument((document) => {
         this.background.cancelDocument(document.uri, "document-closed")

@@ -21,11 +21,8 @@ export function angleProseEnd(text: string, start: number): number | undefined {
     if (separator < 0 || name[0] !== name[0].toLowerCase() || markupNames.has(lowerName)) return
   } else if (!/^\p{L}/u.test(body) || ![...body].some((character) => character.codePointAt(0)! > 127)) return
   // A matching closing element makes even an unknown name real markup.
-  const close = "</" + lowerName
-  const lower = text.toLowerCase()
-  for (let position = lower.indexOf(close, end + 1); position >= 0; position = lower.indexOf(close, position + close.length)) {
-    const next = lower[position + close.length]
-    if (next === ">" || /\s/u.test(next ?? "")) return
-  }
+  const closePattern = new RegExp("</" + lowerName.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&") + "(?:>|\\s)", "giu")
+  closePattern.lastIndex = end + 1
+  if (closePattern.test(text)) return
   return end + 1
 }

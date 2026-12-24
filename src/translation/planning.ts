@@ -77,33 +77,53 @@ export class BatchPolicy {
   }
 
   async plan(candidates: readonly TranslationUnit[]): Promise<PlannedBatch> {
+    if (!candidates.length) throw Error("translation-items-mismatch")
     const maximum = Math.min(this.settings.maxItemsPerRequest, this.capacity?.items ?? this.settings.maxItemsPerRequest)
-    let compiled: CompiledBatch | undefined
-    let size = 0
-    let reason = "待译项已选完"
-    while (size < candidates.length) {
-      if (size >= maximum) {
-        reason = "达到项数目标"
-        break
+    let limit = Math.min(candidates.length, maximum)
+    let scopeCapped = false
+    if (this.settings.batchBySemanticScope) {
+      const scope = candidates[0].source.scope
+      for (let index = 1; index < limit; index++) {
+        if (candidates[index].source.scope !== scope) {
+          limit = index
+          scopeCapped = true
+          break
+        }
       }
-      if (size && this.settings.batchBySemanticScope && candidates[size].source.scope !== candidates[0].source.scope) {
-        reason = "语义范围变化"
-        break
-      }
-      const candidate = await this.compile(candidates.slice(0, size + 1))
-      if (!this.fits(candidate)) {
-        reason = candidate.request.referenceCharacters > this.settings.maxContextCharacters ? "达到参考预算" : "达到请求字符上限"
-        if (!size) return { kind: "oversized", unit: candidates[0], characters: candidate.request.characters }
-        break
-      }
-      if (size && this.capacity && candidate.request.characters > this.capacity.characters) {
-        reason = "达到请求字符目标"
-        break
-      }
-      compiled = candidate
-      size++
     }
-    return { kind: "ready", units: candidates.slice(0, size), reason, compiled: compiled! }
+    const withinBudget = (size: number, batch: CompiledBatch): boolean => this.fits(batch) && (size === 1 || !this.capacity || batch.request.characters <= this.capacity.characters)
+    const failureReason = (batch: CompiledBatch): string =>
+      !this.fits(batch) ? (batch.request.referenceCharacters > this.settings.maxContextCharacters ? "达到参考预算" : "达到请求字符上限") : "达到请求字符目标"
+
+    const full = await this.compile(candidates.slice(0, limit))
+    if (withinBudget(limit, full)) {
+      const reason = scopeCapped ? "语义范围变化" : limit === maximum && candidates.length > maximum ? "达到项数目标" : "待译项已选完"
+      return { kind: "ready", units: candidates.slice(0, limit), reason, compiled: full }
+    }
+    if (limit === 1) return { kind: "oversized", unit: candidates[0], characters: full.request.characters }
+
+    let low = 0
+    let high = limit
+    let best: CompiledBatch | undefined
+    let overflow: CompiledBatch = full
+    while (low + 1 < high) {
+      const middle = (low + high) >>> 1
+      const candidate = await this.compile(candidates.slice(0, middle))
+      if (withinBudget(middle, candidate)) {
+        low = middle
+        best = candidate
+      } else {
+        high = middle
+        overflow = candidate
+      }
+    }
+    if (low === 0) {
+      const first = high === 1 ? overflow : await this.compile(candidates.slice(0, 1))
+      if (!this.fits(first)) return { kind: "oversized", unit: candidates[0], characters: first.request.characters }
+      best = first
+      low = 1
+    }
+    return { kind: "ready", units: candidates.slice(0, low), reason: failureReason(overflow), compiled: best! }
   }
 
   succeeded(count: number, reason: string): void {

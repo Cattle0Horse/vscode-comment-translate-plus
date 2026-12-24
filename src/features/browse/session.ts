@@ -55,6 +55,7 @@ export class BrowseSession {
   private ranges: readonly VisibleRange[] = []
   private version = 0
   private awaitingParse = false
+  private snapshotCache: BrowseSnapshot | undefined
 
   constructor(
     private readonly translate: Translate,
@@ -78,13 +79,13 @@ export class BrowseSession {
     }
     this.planningErrors = document.errors.map((error) => error.code)
     for (const diagnostic of document.errors) this.failed?.(new ParseFailure(diagnostic))
-    this.changed()
+    this.notifyChanged()
   }
 
   reject(version: number, code: string): void {
     this.reset(version)
     this.planningErrors = [code]
-    this.changed()
+    this.notifyChanged()
   }
 
   invalidate(version: number, edits?: readonly SourceEdit[]): void {
@@ -92,7 +93,7 @@ export class BrowseSession {
     this.reset(version)
     this.awaitingParse = true
     if (!edits) {
-      this.changed()
+      this.notifyChanged()
       return
     }
     const batches = [edits]
@@ -105,13 +106,14 @@ export class BrowseSession {
       const display = unit.display && unchangedRange(unit.display, batches)
       if (range && (!unit.display || display)) this.translations.set(unit.id, { ...unit, ...range, ...(display ? { display } : {}) })
     }
-    this.changed()
+    this.notifyChanged()
   }
 
   private reset(version: number): void {
     this.stopRequests("document-changed")
     this.version = version
     this.awaitingParse = false
+    this.snapshotCache = undefined
     this.translations.clear()
     this.failures.clear()
     this.selected.clear()
@@ -170,13 +172,14 @@ export class BrowseSession {
     const signal = controller.signal
     const request: BrowseRequest = { controller, units: new Map(units.map((unit) => [unit.id, { unit, controller: new AbortController() }])) }
     this.inflight.add(request)
+    this.snapshotCache = undefined
     const accept = (item: TranslationItem): void => {
       if (signal.aborted || !this.inflight.has(request) || this.translations.has(item.id)) return
       const unit = request.units.get(item.id)?.unit
       if (!unit) return
       this.translations.set(unit.id, { ...unit, translation: item.text })
       request.units.delete(item.id)
-      this.changed()
+      this.notifyChanged()
     }
     void this.translate(input, signal, force, accept, new Map([...request.units].map(([id, pending]) => [id, pending.controller.signal])))
       .then((result) => {
@@ -197,10 +200,10 @@ export class BrowseSession {
       .finally(() => {
         if (this.inflight.delete(request)) {
           if (!this.failures.size && this.scope === "document" && this.translationScope === "document") this.setVisibleRanges(this.ranges)
-          this.changed()
+          this.notifyChanged()
         }
       })
-    this.changed()
+    this.notifyChanged()
   }
 
   enableBrowse(): void {
@@ -217,19 +220,20 @@ export class BrowseSession {
       this.translations.clear()
     }
     this.setVisibleRanges(this.ranges, force)
-    this.changed()
+    this.notifyChanged()
   }
 
   cancel(reason: CancellationReason = "user-cancelled"): void {
     this.stopRequests(reason)
     this.paused = true
-    this.changed()
+    this.notifyChanged()
   }
 
   inspect(): BrowseSnapshot {
+    if (this.snapshotCache) return this.snapshotCache
     const loading = [...this.inflight].flatMap((request) => [...request.units.values()].map(({ unit }) => unit).filter((unit) => !this.translations.has(unit.id)))
     const errors = [...this.planningErrors, ...new Set(this.failures.values())]
-    return {
+    const snapshot: BrowseSnapshot = {
       scope: this.scope,
       translationScope: this.translationScope,
       version: this.version,
@@ -241,6 +245,8 @@ export class BrowseSession {
       units: [...this.translations.values()].sort((a, b) => a.start - b.start),
       errors
     }
+    this.snapshotCache = snapshot
+    return snapshot
   }
 
   dispose(reason: CancellationReason = "extension-disposed"): void {
@@ -248,11 +254,17 @@ export class BrowseSession {
     this.paused = true
     this.translations.clear()
     this.units = []
+    this.notifyChanged()
+  }
+
+  private notifyChanged(): void {
+    this.snapshotCache = undefined
     this.changed()
   }
 
   private stopRequests(reason: CancellationReason): void {
     for (const request of this.inflight) request.controller.abort(reason)
     this.inflight.clear()
+    this.snapshotCache = undefined
   }
 }

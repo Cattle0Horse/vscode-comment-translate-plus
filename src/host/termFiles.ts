@@ -18,7 +18,7 @@ interface Entry {
   pending?: Promise<PreserveTerms>
   value?: PreserveTerms
   failure?: TranslationFailure
-  texts?: readonly string[]
+  textsFingerprint?: string
   released?: boolean
 }
 
@@ -143,12 +143,13 @@ export class TermFiles implements vscode.Disposable {
         const texts = await Promise.all(entry.sources.map((source) => this.readText(source, controller.signal)))
         const snapshot = { sources: entry.sources, texts }
         if (texts.reduce((total, text) => total + text.length, 0) > maximumBytes) throw Error("合并词表超过 200 万字符上限。")
-        const compiled = entry.value && entry.texts?.every((text, index) => text === texts[index]) ? entry.value : await this.compile(snapshot)
+        const textsFingerprint = await fingerprint(JSON.stringify(texts))
+        const compiled = entry.value && entry.textsFingerprint === textsFingerprint ? entry.value : await this.compile(snapshot)
         if (this.disposed || entry.released) throw Error("extension-disposed")
         if (revision !== entry.revision) continue
         entry.value = entry.value?.identity === compiled.identity ? entry.value : compiled
         entry.loaded = revision
-        entry.texts = texts
+        entry.textsFingerprint = textsFingerprint
         entry.failure = undefined
         if (entry.sources.some((source) => /^https?:/u.test(source))) this.save(snapshot)
         return entry.value

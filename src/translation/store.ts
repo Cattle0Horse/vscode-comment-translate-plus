@@ -176,19 +176,24 @@ export class TranslationStore {
       void Promise.resolve()
         .then(async () => {
           let restored = 0
-          if (this.persistent)
-            await Promise.all(
-              units.map(async (task) => {
-                const text = await this.persistent!.get(task.key)
-                if (text === undefined || !task.cacheable || task.interest.signal.aborted || created.controller.signal.aborted) return
-                if (validateTranslation(task.unit, text)) {
-                  this.persistent!.remove(task.key)
-                  return
-                }
-                accept({ id: task.unit.id, text }, false)
-                restored++
-              })
-            )
+          if (this.persistent) {
+            let started = performance.now()
+            for (const task of units) {
+              if (performance.now() - started >= 8) {
+                await new Promise((resolve) => setTimeout(resolve, 0))
+                started = performance.now()
+              }
+              created.controller.signal.throwIfAborted()
+              const text = await this.persistent.get(task.key)
+              if (text === undefined || !task.cacheable || task.interest.signal.aborted || created.controller.signal.aborted) continue
+              if (validateTranslation(task.unit, text)) {
+                this.persistent.remove(task.key)
+                continue
+              }
+              accept({ id: task.unit.id, text }, false)
+              restored++
+            }
+          }
           created.controller.signal.throwIfAborted()
           if (restored) reused?.({ kind: "cache", count: cached + restored, total: input.units.length })
           const remaining = {

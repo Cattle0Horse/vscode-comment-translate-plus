@@ -21,11 +21,12 @@ async function readBytes(uri: vscode.Uri): Promise<Uint8Array> {
 
 export class GrammarExtractor implements vscode.Disposable {
   private readonly entries = new Map<string, { contribution: GrammarContribution; uri: vscode.Uri }>()
+  private readonly injections = new Map<string, string[]>()
   private readonly languages = new Map<string, string>()
   private readonly aliases = new Map<string, string>()
-  private readonly registry: Registry
+  private registry: Registry | undefined
 
-  constructor(extensionUri: vscode.Uri) {
+  constructor(private readonly extensionUri: vscode.Uri) {
     for (const extension of vscode.extensions.all) {
       const manifest = extension.packageJSON as { contributes?: { grammars?: GrammarContribution[]; languages?: { id: string; aliases?: string[]; extensions?: string[] }[] } }
       for (const language of manifest.contributes?.languages ?? [])
@@ -34,18 +35,27 @@ export class GrammarExtractor implements vscode.Disposable {
       for (const contribution of manifest.contributes?.grammars ?? []) {
         this.entries.set(contribution.scopeName, { contribution, uri: vscode.Uri.joinPath(extension.extensionUri, contribution.path) })
         if (contribution.language) this.languages.set(contribution.language, contribution.scopeName)
+        for (const target of contribution.injectTo ?? []) {
+          const list = this.injections.get(target) ?? []
+          list.push(contribution.scopeName)
+          this.injections.set(target, list)
+        }
       }
     }
-    this.registry = new Registry({
-      onigLib: readBytes(vscode.Uri.joinPath(extensionUri, "dist/onig.wasm"))
+  }
+
+  private getRegistry(): Registry {
+    this.registry ??= new Registry({
+      onigLib: readBytes(vscode.Uri.joinPath(this.extensionUri, "dist/onig.wasm"))
         .then((bytes) => loadWASM(bytes))
         .then(() => ({ createOnigScanner, createOnigString })),
       loadGrammar: async (scope) => {
         const entry = this.entries.get(scope)
         return entry ? parseRawGrammar(new TextDecoder().decode(await readBytes(entry.uri)), entry.uri.path) : null
       },
-      getInjections: (scope) => [...this.entries.values()].filter((entry) => entry.contribution.injectTo?.includes(scope)).map((entry) => entry.contribution.scopeName)
+      getInjections: (scope) => this.injections.get(scope) ?? []
     })
+    return this.registry
   }
 
   supports(language: string): boolean {
@@ -59,7 +69,7 @@ export class GrammarExtractor implements vscode.Disposable {
   async load(language: string): Promise<IGrammar> {
     try {
       const scope = this.languages.get(language)
-      const grammar = scope ? await this.registry.loadGrammar(scope) : null
+      const grammar = scope ? await this.getRegistry().loadGrammar(scope) : null
       if (grammar) return grammar
     } catch {
       // Filesystem, WASM and grammar compilation failures share one bounded public diagnostic.
@@ -68,6 +78,7 @@ export class GrammarExtractor implements vscode.Disposable {
   }
 
   dispose(): void {
-    this.registry.dispose()
+    this.registry?.dispose()
+    this.registry = undefined
   }
 }
