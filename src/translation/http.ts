@@ -4,17 +4,22 @@ import { RequestRetry } from "../model/diagnostics.ts"
 import type { ServiceSettings } from "./settings.ts"
 import { requestScope, retryAfterDelay } from "./transport.ts"
 
+export interface HttpRequestOptions {
+  readonly attempt: number
+  readonly notBefore: number
+  readonly started?: () => void
+  readonly priority?: () => number
+}
+
 export async function request(
   gate: RequestGate,
   url: string,
   init: Omit<RequestInit, "signal">,
   signal: AbortSignal,
   settings: ServiceSettings,
-  attempt: number,
-  notBefore: number,
-  started?: () => void,
-  priority?: () => number
+  options: HttpRequestOptions
 ): Promise<HttpResponse> {
+  const { attempt, notBefore, started, priority } = options
   const scope = requestScope(settings)
   return gate.run(
     async () => {

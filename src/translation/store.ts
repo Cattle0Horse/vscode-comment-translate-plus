@@ -2,13 +2,11 @@ import { finalizeTranslation, validateTranslations } from "./results.ts"
 import { validateTranslation } from "../documents/validation.ts"
 import { unchangedUnitRanges, unitContentKey } from "../documents/edits.ts"
 import type { SourceEdit } from "../documents/edits.ts"
-import type { PreparedInput, TranslationInput } from "../model/translation.ts"
-import type { TextUnit } from "../model/document.ts"
-import type { CancellationReason } from "../model/diagnostics.ts"
+import type { PreparedInput, PersistentTranslations, TranslationInput, TranslationItem, TranslationValue } from "../model/translation.ts"
 import { translationText } from "../model/translation.ts"
-import type { TranslationItem, TranslationValue } from "../model/translation.ts"
-import type { PersistentTranslations } from "../model/translation.ts"
+import type { TextUnit } from "../model/document.ts"
 import { CacheCapacityFailure } from "../model/diagnostics.ts"
+import type { CancellationReason } from "../model/diagnostics.ts"
 
 interface RequestGroup {
   readonly controller: AbortController
@@ -27,6 +25,25 @@ interface PendingUnit {
   value?: TranslationValue
   cacheable: boolean
   reservation?: "memory" | "persistent"
+}
+
+export type StoreAction = (
+  input: PreparedInput,
+  signal: AbortSignal,
+  completed: (item: TranslationItem) => void,
+  interests: ReadonlyMap<string, AbortSignal>,
+  priority: (id: string) => number,
+  admit: (ids: readonly string[]) => void
+) => Promise<readonly TranslationItem[]>
+
+export interface StoreTranslateOptions {
+  readonly force?: boolean
+  readonly completed?: (item: TranslationItem) => void
+  readonly reused?: (event: { readonly kind: "cache" | "pending"; readonly count: number; readonly total: number }) => void
+  readonly interests?: ReadonlyMap<string, AbortSignal>
+  readonly priority?: (unit: TextUnit) => number
+  readonly background?: boolean
+  readonly resource?: string
 }
 
 function unitKey(identity: string, unit: TextUnit): string {
@@ -65,27 +82,9 @@ export class TranslationStore {
     return { pending, current }
   }
 
-  translate(
-    identity: string,
-    input: TranslationInput,
-    action: (
-      input: PreparedInput,
-      signal: AbortSignal,
-      completed: (item: TranslationItem) => void,
-      interests: ReadonlyMap<string, AbortSignal>,
-      priority: (id: string) => number,
-      admit: (ids: readonly string[]) => void
-    ) => Promise<readonly TranslationItem[]>,
-    signal: AbortSignal,
-    force = false,
-    completed?: (item: TranslationItem) => void,
-    reused?: (event: { readonly kind: "cache" | "pending"; readonly count: number; readonly total: number }) => void,
-    interests?: ReadonlyMap<string, AbortSignal>,
-    priority?: (unit: TextUnit) => number,
-    background = false,
-    resource?: string
-  ): Promise<ReadonlyMap<string, TranslationValue>> {
+  translate(identity: string, input: TranslationInput, action: StoreAction, signal: AbortSignal, options: StoreTranslateOptions = {}): Promise<ReadonlyMap<string, TranslationValue>> {
     signal.throwIfAborted()
+    const { force = false, completed, reused, interests, priority, background = false, resource } = options
     if (force) this.invalidate(identity, [{ units: input.units.filter((unit) => !interests?.get(unit.id)?.aborted) }])
     const values = new Map<string, TranslationValue>()
     const waiting = new Map<PendingUnit, TextUnit[]>()
@@ -152,99 +151,116 @@ export class TranslationStore {
           }
         }
       })
-    if (created.units.size) {
-      this.groups.add(created)
-      const units = [...created.units]
-      const byId = new Map(units.map((task) => [task.unit.id, task]))
-      const accept = (item: TranslationItem, persist = true): void => {
-        created.controller.signal.throwIfAborted()
-        const task = byId.get(item.id)
-        if (task?.interest.signal.aborted) return
-        if (!task) throw Error("translation-structure-invalid")
-        const text = finalizeTranslation(task.unit, item.text)
-        if (task.value !== undefined) return
-        if (task.cacheable) {
-          const allowEviction = [...task.consumers.values()].some((consumer) => !consumer.background)
-          this.remember(task.key, text, persist, allowEviction)
-        }
-        this.releaseReservation(task)
-        for (const notify of task.consumers.values()) notify.accept(text)
-        task.value = text
-        this.changed?.()
-        task.resolve(text)
-      }
-      void Promise.resolve()
-        .then(async () => {
-          let restored = 0
-          if (this.persistent) {
-            let started = performance.now()
-            for (const task of units) {
-              if (performance.now() - started >= 8) {
-                await new Promise((resolve) => setTimeout(resolve, 0))
-                started = performance.now()
-              }
-              created.controller.signal.throwIfAborted()
-              const text = await this.persistent.get(task.key)
-              if (text === undefined || !task.cacheable || task.interest.signal.aborted || created.controller.signal.aborted) continue
-              if (validateTranslation(task.unit, text)) {
-                this.persistent.remove(task.key)
-                continue
-              }
-              accept({ id: task.unit.id, text }, false)
-              restored++
-            }
-          }
-          created.controller.signal.throwIfAborted()
-          if (restored) reused?.({ kind: "cache", count: cached + restored, total: input.units.length })
-          const remaining = {
-            units: units.filter((task) => task.value === undefined && !task.interest.signal.aborted).map((task) => task.unit)
-          }
-          if (!remaining.units.length) return
-          const content = await action(
-            remaining,
-            created.controller.signal,
-            accept,
-            new Map(units.map((task) => [task.unit.id, task.interest.signal])),
-            (id) => {
-              const task = byId.get(id)
-              let highest = Infinity
-              if (task) for (const consumer of task.consumers.values()) highest = Math.min(highest, consumer.priority())
-              return highest === Infinity ? 2 : highest
-            },
-            (ids) => {
-              const requested = ids.map((id) => byId.get(id)).filter((task): task is PendingUnit => !!task && task.value === undefined && !task.interest.signal.aborted)
-              for (const allowEviction of [true, false]) {
-                const tasks = requested.filter((task) => [...task.consumers.values()].some((consumer) => !consumer.background) === allowEviction)
-                if (!tasks.length) continue
-                const reserved = this.persistent?.reserve(
-                  tasks.map((task) => ({ key: task.key, text: task.unit.text })),
-                  allowEviction
-                )
-                if (reserved === "full") throw new CacheCapacityFailure("persistent")
-                if (reserved !== "reserved" && !allowEviction && !this.memoryFits(tasks.map((task) => ({ key: task.key, size: this.estimate(task) }))))
-                  throw new CacheCapacityFailure("memory")
-                for (const task of tasks) task.reservation = reserved === "reserved" ? "persistent" : "memory"
-              }
-            }
-          )
-          created.controller.signal.throwIfAborted()
-          if (units.every((task) => task.value !== undefined || task.interest.signal.aborted)) return
-          for (const [id, text] of validateTranslations(remaining, content)) accept({ id, text })
-        })
-        .catch((error) => {
-          for (const task of units) if (task.value === undefined) task.reject(error)
-        })
-        .finally(() => {
-          this.groups.delete(created)
-          for (const task of units) {
-            this.releaseReservation(task)
-            if (this.pending.get(task.key) === task) this.pending.delete(task.key)
-          }
-          this.changed?.()
-        })
-    }
+    if (created.units.size) this.startGroup(created, action, cached, input.units.length, reused)
     this.changed?.()
     if (!waiting.size) return Promise.resolve(values)
+    return this.waitForConsumer(consumer, waiting, values, signal, interests)
+  }
+
+  private startGroup(created: RequestGroup, action: StoreAction, cached: number, total: number, reused: StoreTranslateOptions["reused"]): void {
+    this.groups.add(created)
+    const units = [...created.units]
+    const byId = new Map(units.map((task) => [task.unit.id, task]))
+    const accept = (item: TranslationItem, persist = true): void => {
+      created.controller.signal.throwIfAborted()
+      const task = byId.get(item.id)
+      if (task?.interest.signal.aborted) return
+      if (!task) throw Error("translation-structure-invalid")
+      const text = finalizeTranslation(task.unit, item.text)
+      if (task.value !== undefined) return
+      if (task.cacheable) {
+        const allowEviction = [...task.consumers.values()].some((consumer) => !consumer.background)
+        this.remember(task.key, text, persist, allowEviction)
+      }
+      this.releaseReservation(task)
+      for (const notify of task.consumers.values()) notify.accept(text)
+      task.value = text
+      this.changed?.()
+      task.resolve(text)
+    }
+    void Promise.resolve()
+      .then(async () => {
+        const restored = await this.restorePersistent(units, created.controller.signal, accept)
+        created.controller.signal.throwIfAborted()
+        if (restored) reused?.({ kind: "cache", count: cached + restored, total })
+        const remaining = {
+          units: units.filter((task) => task.value === undefined && !task.interest.signal.aborted).map((task) => task.unit)
+        }
+        if (!remaining.units.length) return
+        const content = await action(
+          remaining,
+          created.controller.signal,
+          accept,
+          new Map(units.map((task) => [task.unit.id, task.interest.signal])),
+          (id) => {
+            const task = byId.get(id)
+            let highest = Infinity
+            if (task) for (const consumer of task.consumers.values()) highest = Math.min(highest, consumer.priority())
+            return highest === Infinity ? 2 : highest
+          },
+          (ids) => this.reserveCapacity(ids, byId)
+        )
+        created.controller.signal.throwIfAborted()
+        if (units.every((task) => task.value !== undefined || task.interest.signal.aborted)) return
+        for (const [id, text] of validateTranslations(remaining, content)) accept({ id, text })
+      })
+      .catch((error) => {
+        for (const task of units) if (task.value === undefined) task.reject(error)
+      })
+      .finally(() => {
+        this.groups.delete(created)
+        for (const task of units) {
+          this.releaseReservation(task)
+          if (this.pending.get(task.key) === task) this.pending.delete(task.key)
+        }
+        this.changed?.()
+      })
+  }
+
+  private async restorePersistent(units: readonly PendingUnit[], signal: AbortSignal, accept: (item: TranslationItem, persist?: boolean) => void): Promise<number> {
+    if (!this.persistent) return 0
+    let restored = 0
+    let started = performance.now()
+    for (const task of units) {
+      if (performance.now() - started >= 8) {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        started = performance.now()
+      }
+      signal.throwIfAborted()
+      const text = await this.persistent.get(task.key)
+      if (text === undefined || !task.cacheable || task.interest.signal.aborted || signal.aborted) continue
+      if (validateTranslation(task.unit, text)) {
+        this.persistent.remove(task.key)
+        continue
+      }
+      accept({ id: task.unit.id, text }, false)
+      restored++
+    }
+    return restored
+  }
+
+  private reserveCapacity(ids: readonly string[], byId: ReadonlyMap<string, PendingUnit>): void {
+    const requested = ids.map((id) => byId.get(id)).filter((task): task is PendingUnit => !!task && task.value === undefined && !task.interest.signal.aborted)
+    for (const allowEviction of [true, false]) {
+      const tasks = requested.filter((task) => [...task.consumers.values()].some((consumer) => !consumer.background) === allowEviction)
+      if (!tasks.length) continue
+      const reserved = this.persistent?.reserve(
+        tasks.map((task) => ({ key: task.key, text: task.unit.text })),
+        allowEviction
+      )
+      if (reserved === "full") throw new CacheCapacityFailure("persistent")
+      if (reserved !== "reserved" && !allowEviction && !this.memoryFits(tasks.map((task) => ({ key: task.key, size: this.estimate(task) })))) throw new CacheCapacityFailure("memory")
+      for (const task of tasks) task.reservation = reserved === "reserved" ? "persistent" : "memory"
+    }
+  }
+
+  private waitForConsumer(
+    consumer: symbol,
+    waiting: ReadonlyMap<PendingUnit, TextUnit[]>,
+    values: Map<string, TranslationValue>,
+    signal: AbortSignal,
+    interests?: ReadonlyMap<string, AbortSignal>
+  ): Promise<ReadonlyMap<string, TranslationValue>> {
     return new Promise((resolve, reject) => {
       const subscriptions: (() => void)[] = []
       const releaseTask = (task: PendingUnit, reason: unknown): void => {

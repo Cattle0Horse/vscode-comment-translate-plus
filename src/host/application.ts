@@ -8,7 +8,7 @@ import { MarkdownPreview } from "../features/preview.ts"
 import { SourceReplacementAction } from "../features/replacement.ts"
 import type { ParsedDocument } from "../model/document.ts"
 import type { SourceEdit } from "../documents/edits.ts"
-import { requestPolicyConfigurationKeys } from "../translation/settings.ts"
+import { affectsConfigurationGroup, editDebounceMs } from "./configuration.ts"
 import { TranslationFailure } from "../model/diagnostics.ts"
 import type { CancellationReason } from "../model/diagnostics.ts"
 import { addPreserveTerm } from "./addPreserveTerm.ts"
@@ -119,8 +119,7 @@ export class Application implements vscode.Disposable {
     if (pending) clearTimeout(pending.timer)
     this.timers.delete(id)
     if (!this.browse.has(document.uri) && !this.preview.has(document.uri)) return
-    const configuredDelay = vscode.workspace.getConfiguration("commentTranslatePlus", document.uri).get<unknown>("translation.editDebounceMs", 1000)
-    const delay = typeof configuredDelay === "number" && Number.isInteger(configuredDelay) && configuredDelay >= 0 && configuredDelay <= 60000 ? configuredDelay : 1000
+    const delay = editDebounceMs(document.uri)
     const update: PendingEdit = { timer: setTimeout(() => void this.refreshEdited(document, update), delay), previous, edits, retain: pending?.retain ?? true }
     this.timers.set(id, update)
   }
@@ -169,10 +168,9 @@ export class Application implements vscode.Disposable {
 
   private async reconfigure(event: vscode.ConfigurationChangeEvent): Promise<void> {
     if (this.disposed) return
-    if (["cache.disk.enabled", "cache.disk.maxEntries", "cache.disk.maxSizeMB"].some((key) => event.affectsConfiguration("commentTranslatePlus." + key)))
-      await this.translations.configureCache()
+    if (affectsConfigurationGroup(event, "cache")) await this.translations.configureCache()
     if (this.disposed) return
-    if (["logging.level", "logging.details", "logging.file"].some((key) => event.affectsConfiguration("commentTranslatePlus." + key))) this.translations.configureLog()
+    if (affectsConfigurationGroup(event, "logging")) this.translations.configureLog()
     if (event.affectsConfiguration("commentTranslatePlus.logging.file")) {
       for (const document of vscode.workspace.textDocuments) {
         if (!this.documents.isOwnOutput(document)) continue
@@ -181,22 +179,9 @@ export class Application implements vscode.Disposable {
         this.preview.close(document.uri)
       }
     }
-    const syntax = ["browse.comments", "browse.strings"].some((key) => event.affectsConfiguration("commentTranslatePlus." + key))
-    if (syntax) this.documents.clear()
+    if (affectsConfigurationGroup(event, "syntax")) this.documents.clear()
     if (event.affectsConfiguration("commentTranslatePlus.service.profiles")) this.translations.reset()
-    const processing = [
-      "service.profiles",
-      "service.activeProfile",
-      "language.source",
-      "language.target",
-      "terms.sources",
-      "language.skipSameLanguage",
-      "browse.comments",
-      "browse.strings",
-      ...requestPolicyConfigurationKeys,
-      "request.maxPerSecond",
-      "request.maxConcurrent"
-    ].some((key) => event.affectsConfiguration("commentTranslatePlus." + key))
+    const processing = affectsConfigurationGroup(event, "processing")
 
     if (processing || event.affectsConfiguration("commentTranslatePlus.hover"))
       for (const document of vscode.workspace.textDocuments) {

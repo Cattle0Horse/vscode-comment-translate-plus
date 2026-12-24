@@ -1,6 +1,6 @@
 import { extractCode } from "../documents/code.ts"
 import * as vscode from "vscode"
-import { isMarkdownDocument, isYamlDocument } from "./configuration.ts"
+import { browseCodeConfiguration, isMarkdownDocument, isYamlDocument } from "./configuration.ts"
 import { GrammarExtractor } from "./grammars.ts"
 import { parseMarkdownWithCode } from "../documents/markdown.ts"
 import { parseYaml } from "../documents/yaml.ts"
@@ -170,13 +170,13 @@ export class DocumentReader implements vscode.Disposable {
       if (this.parsed.get(id) !== existing || document.isClosed || document.version !== version) throw Error("document-stale")
     }
     if (allCode) return parsed
-    const config = vscode.workspace.getConfiguration("commentTranslatePlus", document.uri)
+    const code = browseCodeConfiguration(document.uri)
     return {
       ...parsed,
       groups: parsed.groups
         .map((group) => ({
           ...group,
-          units: group.units.filter((unit) => !unit.kind || config.get<boolean>("browse." + (unit.kind === "comment" ? "comments" : "strings"), unit.kind === "comment"))
+          units: group.units.filter((unit) => !unit.kind || (unit.kind === "comment" ? code.comments : code.strings))
         }))
         .filter((group) => group.units.length)
     }

@@ -101,8 +101,7 @@ test("synthetic context-only output retries the source with line-break feedback 
       input,
       (input, signal, completed) => requestTranslation(fixture.service, settings, input, signal, fixture.gate, completed, { details: false, emit: (event) => events.push(event) }),
       new AbortController().signal,
-      false,
-      (item) => published.push(validatedText(item.text))
+      { force: false, completed: (item) => published.push(validatedText(item.text)) }
     )
   const result = await run()
   assert.equal(result.get(input.units[1].id), fixed)

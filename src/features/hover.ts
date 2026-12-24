@@ -1,9 +1,14 @@
 import * as vscode from "vscode"
+import { hoverConfiguration } from "../host/configuration.ts"
 import { translatedMarkdown, translationDisplayText, hoverTranslationText } from "../documents/presentation.ts"
 import type { TextUnit } from "../model/document.ts"
 import type { TranslationValue } from "../model/translation.ts"
 import { describeError } from "../model/diagnostics.ts"
 import type { CancellationReason } from "../model/diagnostics.ts"
+import { replacementIdentity } from "./replacement.ts"
+import type { SourceReplacement } from "./replacement.ts"
+import type { DocumentReader } from "../host/documents.ts"
+import type { TranslationRuntime } from "../host/translations.ts"
 
 interface PendingHover {
   readonly controller: AbortController
@@ -21,8 +26,8 @@ export class TranslationHover implements vscode.Disposable, vscode.HoverProvider
   private readonly registration: vscode.Disposable
 
   constructor(
-    private readonly documents: DocumentReader,
-    private readonly translations: TranslationRuntime,
+    private readonly documents: Pick<DocumentReader, "isExcluded" | "selection" | "target" | "identifier" | "parseSource">,
+    private readonly translations: Pick<TranslationRuntime, "settings" | "translateSelection" | "translate" | "translateUnits" | "diagnose">,
     private readonly editing: (uri: vscode.Uri) => boolean
   ) {
     this.registration = vscode.languages.registerHoverProvider("*", this)
@@ -33,8 +38,8 @@ export class TranslationHover implements vscode.Disposable, vscode.HoverProvider
     // Hover can be retriggered by editor layout changes while typing.
     // Do not bypass the shared edit debounce for browse/preview documents.
     if (this.editing(document.uri)) return
-    const config = vscode.workspace.getConfiguration("commentTranslatePlus", document.uri)
-    if (!config.get<boolean>("hover.enabled", true)) return
+    const config = hoverConfiguration(document.uri)
+    if (!config.enabled) return
     const version = document.version
     const uri = document.uri.toString()
     const key = uri + ":" + version + ":" + document.offsetAt(position)
@@ -56,17 +61,14 @@ export class TranslationHover implements vscode.Disposable, vscode.HoverProvider
       let unit: TextUnit | undefined
       let selected: ReturnType<DocumentReader["selection"]> | undefined
       const editor = vscode.window.activeTextEditor
-      const selection =
-        editor?.document === document && config.get<boolean>("hover.selection", true)
-          ? editor.selections.find((selection) => !selection.isEmpty && selection.contains(position))
-          : undefined
+      const selection = editor?.document === document && config.selection ? editor.selections.find((selection) => !selection.isEmpty && selection.contains(position)) : undefined
       if (selection) {
         selected = this.documents.selection(document, selection)
         unit = selected.target
       } else {
         unit = await this.documents.target(document, offset)
-        if (unit?.kind && !config.get<boolean>("hover." + (unit.kind === "comment" ? "comments" : "strings"), unit.kind === "comment")) unit = undefined
-        if (!unit && config.get<boolean>("hover.identifiers", true)) unit = await this.documents.identifier(document, offset)
+        if (unit?.kind && !(unit.kind === "comment" ? config.comments : config.strings)) unit = undefined
+        if (!unit && config.identifiers) unit = await this.documents.identifier(document, offset)
       }
       controller.signal.throwIfAborted()
       if (token.isCancellationRequested || document.isClosed || document.version !== version) return
@@ -77,7 +79,7 @@ export class TranslationHover implements vscode.Disposable, vscode.HoverProvider
       // Native hover restarts as the mouse crosses characters; only a different text target cancels its translation.
       for (const other of active) if (other !== request && other.target !== undefined && other.target !== request.target) other.controller.abort("hover-target-changed")
       let others: vscode.Hover[] | undefined
-      if (unit?.kind === "identifier" || config.get<boolean>("hover.documentation", true)) {
+      if (unit?.kind === "identifier" || config.documentation) {
         this.guards.add(key)
         try {
           others = await vscode.commands.executeCommand<vscode.Hover[]>("vscode.executeHoverProvider", document.uri, position)
@@ -110,7 +112,7 @@ export class TranslationHover implements vscode.Disposable, vscode.HoverProvider
           translated = await this.translations.translateSelection(document, selected, controller.signal)
         } else {
           const settings = await this.translations.settings(document.uri, false)
-          const result = await this.translations.translate(document, { units: [unit] }, controller.signal, false, undefined, settings)
+          const result = await this.translations.translate(document, { units: [unit] }, controller.signal, { settings })
           translated = result.get(unit.id)
         }
         // Source and selection results are finalized before presentation, including decoded strings.
@@ -135,7 +137,7 @@ export class TranslationHover implements vscode.Disposable, vscode.HoverProvider
           }
         }
       }
-      if (config.get<boolean>("hover.documentation", true)) {
+      if (config.documentation) {
         for (const hover of others ?? []) {
           const group: vscode.MarkdownString[] = []
           let changed = false
@@ -168,7 +170,7 @@ export class TranslationHover implements vscode.Disposable, vscode.HoverProvider
       }
       controller.signal.throwIfAborted()
       if (token.isCancellationRequested || !contents.length || document.isClosed || document.version !== version) return
-      if (config.get<boolean>("hover.nearCursor", true)) {
+      if (config.nearCursor) {
         const near = new vscode.Range(position.line, Math.max(0, position.character - 10), position.line, Math.min(document.lineAt(position.line).text.length, position.character + 10))
         range = range?.intersection(near) ?? near
       }
@@ -201,8 +203,3 @@ export class TranslationHover implements vscode.Disposable, vscode.HoverProvider
     this.registration.dispose()
   }
 }
-
-import { replacementIdentity } from "./replacement.ts"
-import type { SourceReplacement } from "./replacement.ts"
-import type { DocumentReader } from "../host/documents.ts"
-import type { TranslationRuntime } from "../host/translations.ts"

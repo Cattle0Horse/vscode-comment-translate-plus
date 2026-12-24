@@ -3,6 +3,8 @@ import { isMarkdownDocument } from "../host/configuration.ts"
 import { describeError } from "../model/diagnostics.ts"
 import type { CancellationReason } from "../model/diagnostics.ts"
 import { translatedMarkdown, progressiveMarkdown, previewLoadingMarker } from "../documents/presentation.ts"
+import type { DocumentReader } from "../host/documents.ts"
+import type { TranslationRuntime } from "../host/translations.ts"
 
 const scheme = "comment-translate-plus-preview"
 
@@ -30,8 +32,8 @@ export class MarkdownPreview implements vscode.FileSystemProvider, vscode.Dispos
   private readonly tabs: vscode.Disposable
 
   constructor(
-    private readonly documents: DocumentReader,
-    private readonly translations: TranslationRuntime,
+    private readonly documents: Pick<DocumentReader, "isExcluded" | "parse">,
+    private readonly translations: Pick<TranslationRuntime, "translateUnits" | "diagnose">,
     private readonly retranslateSource: (document: vscode.TextDocument) => Promise<void>
   ) {
     this.opened = vscode.workspace.onDidOpenTextDocument((document) => {
@@ -234,6 +236,3 @@ export class MarkdownPreview implements vscode.FileSystemProvider, vscode.Dispos
     this.changes.dispose()
   }
 }
-
-import type { DocumentReader } from "../host/documents.ts"
-import type { TranslationRuntime } from "../host/translations.ts"

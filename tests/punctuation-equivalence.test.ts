@@ -69,8 +69,7 @@ test("progress and batch completion publish the same finalized results to cache,
           return items
         },
         new AbortController().signal,
-        false,
-        (item) => completed.push(String(item.text))
+        { force: false, completed: (item) => completed.push(String(item.text)) }
       )
       assert.deepEqual([...result.values()], ["检查队列", "阅读地图。"])
       assert.deepEqual(completed, [...result.values()])

@@ -1,5 +1,7 @@
 import type { TextUnit, ReferenceBlock } from "./document.ts"
 
+export type BrowseTranslationScope = "viewport" | "document"
+
 export interface PreserveTerms {
   readonly literals: ReadonlySet<string>
   readonly expressions: readonly RegExp[]

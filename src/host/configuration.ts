@@ -1,11 +1,10 @@
 import * as vscode from "vscode"
 import * as path from "node:path"
-import { validateService, serviceIdentity, readRequestPolicy } from "../translation/settings.ts"
+import { validateService, serviceIdentity, readRequestPolicy, requestPolicyConfigurationKeys } from "../translation/settings.ts"
 import { getProvider } from "../translation/providers/index.ts"
 import { defaultLanguageNames } from "../translation/providers/prompts.ts"
 import type { ServiceSettings } from "../translation/settings.ts"
-import type { PreserveTerms } from "../model/translation.ts"
-import type { BrowseTranslationScope } from "../features/browse/session.ts"
+import type { BrowseTranslationScope, PreserveTerms } from "../model/translation.ts"
 
 export interface TranslationProfile {
   readonly id: string
@@ -117,6 +116,132 @@ export function isMarkdownDocument(document: vscode.TextDocument): boolean {
 
 export function isYamlDocument(document: vscode.TextDocument): boolean {
   return document.languageId === "yaml"
+}
+
+export const configurationGroups = {
+  cache: ["cache.disk.enabled", "cache.disk.maxEntries", "cache.disk.maxSizeMB"],
+  logging: ["logging.level", "logging.details", "logging.file"],
+  syntax: ["browse.comments", "browse.strings"],
+  processing: [
+    "service.profiles",
+    "service.activeProfile",
+    "language.source",
+    "language.target",
+    "terms.sources",
+    "language.skipSameLanguage",
+    "browse.comments",
+    "browse.strings",
+    ...requestPolicyConfigurationKeys,
+    "request.maxPerSecond",
+    "request.maxConcurrent"
+  ]
+} as const
+
+export function affectsConfigurationGroup(event: vscode.ConfigurationChangeEvent, group: keyof typeof configurationGroups): boolean {
+  return configurationGroups[group].some((key) => event.affectsConfiguration("commentTranslatePlus." + key))
+}
+
+export function editDebounceMs(uri?: vscode.Uri): number {
+  const value = vscode.workspace.getConfiguration("commentTranslatePlus", uri).get<unknown>("translation.editDebounceMs", 1000)
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 60000 ? value : 1000
+}
+
+export function diskCacheConfiguration(): { readonly enabled: boolean; readonly maxEntries: number; readonly maxBytes: number } | undefined {
+  const config = vscode.workspace.getConfiguration("commentTranslatePlus")
+  const enabled = config.get<unknown>("cache.disk.enabled", false)
+  const maxEntries = config.get<unknown>("cache.disk.maxEntries", 100000)
+  const maxSize = config.get<unknown>("cache.disk.maxSizeMB", 20)
+  if (
+    typeof enabled !== "boolean" ||
+    typeof maxEntries !== "number" ||
+    !Number.isInteger(maxEntries) ||
+    maxEntries < 1000 ||
+    typeof maxSize !== "number" ||
+    !Number.isInteger(maxSize) ||
+    maxSize < 1 ||
+    maxSize > 1024
+  )
+    return undefined
+  return { enabled, maxEntries, maxBytes: maxSize * 1024 * 1024 }
+}
+
+export function loggingConfiguration(): { readonly level: unknown; readonly details: unknown; readonly file: unknown } {
+  const config = vscode.workspace.getConfiguration("commentTranslatePlus")
+  return {
+    level: config.get<unknown>("logging.level", "info"),
+    details: config.get<unknown>("logging.details", false),
+    file: config.get<unknown>("logging.file", "")
+  }
+}
+
+export function hoverConfiguration(uri?: vscode.Uri) {
+  const config = vscode.workspace.getConfiguration("commentTranslatePlus", uri)
+  return {
+    enabled: config.get<boolean>("hover.enabled", true),
+    selection: config.get<boolean>("hover.selection", true),
+    comments: config.get<boolean>("hover.comments", true),
+    strings: config.get<boolean>("hover.strings", false),
+    identifiers: config.get<boolean>("hover.identifiers", true),
+    documentation: config.get<boolean>("hover.documentation", true),
+    nearCursor: config.get<boolean>("hover.nearCursor", true)
+  }
+}
+
+export function browseCodeConfiguration(uri?: vscode.Uri): { readonly comments: boolean; readonly strings: boolean } {
+  const config = vscode.workspace.getConfiguration("commentTranslatePlus", uri)
+  return {
+    comments: config.get<boolean>("browse.comments", true),
+    strings: config.get<boolean>("browse.strings", false)
+  }
+}
+
+export function autoFilePatterns(uri?: vscode.Uri): { readonly include: string[]; readonly exclude: string[] } {
+  const config = vscode.workspace.getConfiguration("commentTranslatePlus", uri)
+  const include = config.get<string[]>("auto.include", ["**/*"])
+  const configured = config.get<unknown>("auto.exclude", [])
+  return {
+    include,
+    exclude: Array.isArray(configured) ? configured.filter((value): value is string => typeof value === "string" && value.length > 0) : []
+  }
+}
+
+export function termSourcesSnapshot(uri?: vscode.Uri) {
+  const config = vscode.workspace.getConfiguration("commentTranslatePlus", uri)
+  return {
+    values: config.get<unknown>("terms.sources"),
+    inspected: config.inspect<readonly string[]>("terms.sources")
+  }
+}
+
+export function termRefreshSeconds(): unknown {
+  return vscode.workspace.getConfiguration("commentTranslatePlus").get<unknown>("terms.refreshSeconds", 900)
+}
+
+export function termWriteFile(uri?: vscode.Uri): unknown {
+  return vscode.workspace.getConfiguration("commentTranslatePlus", uri).get<unknown>("terms.writeFile")
+}
+
+export function uiActions(uri: vscode.Uri | undefined, fallback: readonly string[]): unknown {
+  return vscode.workspace.getConfiguration("commentTranslatePlus", uri).get<unknown>("ui.actions", fallback)
+}
+
+export function languageSetting(key: "language.source" | "language.target", fallback: string, uri?: vscode.Uri): string {
+  return vscode.workspace.getConfiguration("commentTranslatePlus", uri).get<string>(key, fallback)
+}
+
+export function hoverEnabled(uri?: vscode.Uri): boolean {
+  return vscode.workspace.getConfiguration("commentTranslatePlus", uri).get<boolean>("hover.enabled", true)
+}
+
+export function autoEnabled(uri?: vscode.Uri): boolean {
+  return vscode.workspace.getConfiguration("commentTranslatePlus", uri).get<boolean>("auto.enabled", false)
+}
+
+export function autoRules(kind: "include" | "exclude", resource: vscode.Uri): string[] {
+  const config = vscode.workspace.getConfiguration("commentTranslatePlus", resource)
+  const key = "auto." + kind
+  const configured = config.inspect<string[]>(key)
+  return kind === "include" ? (configured?.workspaceFolderValue ?? configured?.workspaceValue ?? configured?.globalValue ?? []) : config.get<string[]>(key, [])
 }
 
 export function displayMode(uri?: vscode.Uri): "contrast" | "inplace" {

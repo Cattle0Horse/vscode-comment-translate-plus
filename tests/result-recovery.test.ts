@@ -48,8 +48,7 @@ test("unsolicited context envelopes retry without stripping evidence and only va
         input,
         (batch, signal, complete) => requestTranslation(fixture.service, fixture.settings, batch, signal, fixture.gate, complete, { details: true, emit: (event) => events.push(event) }),
         new AbortController().signal,
-        false,
-        (item) => published.push(validatedText(item.text))
+        { force: false, completed: (item) => published.push(validatedText(item.text)) }
       )
     assert.deepEqual([...(await run()).values()], translations)
     assert.deepEqual(published, translations)

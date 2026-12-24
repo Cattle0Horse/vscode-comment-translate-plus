@@ -1,5 +1,17 @@
 import * as vscode from "vscode"
-import { displayMode, getTranslationSettings, gitResource, isMarkdownDocument, profiles } from "./configuration.ts"
+import {
+  autoEnabled,
+  autoRules,
+  diskCacheConfiguration,
+  displayMode,
+  getTranslationSettings,
+  gitResource,
+  hoverEnabled,
+  isMarkdownDocument,
+  languageSetting,
+  profiles,
+  uiActions
+} from "./configuration.ts"
 import { TranslationHover } from "../features/hover.ts"
 import { MarkdownPreview } from "../features/preview.ts"
 import { describeError } from "../model/diagnostics.ts"
@@ -54,21 +66,15 @@ export class Controls implements vscode.Disposable {
       }
     })
     command("logging.show", () => this.translations.showErrors())
-    command("cache.showUsage", () => this.translations.showCacheUsage())
-    command("cache.clearDisk", () => this.translations.clearPersistentCache())
+    command("cache.showUsage", () => this.showCacheUsage())
+    command("cache.clearDisk", () => this.clearPersistentCache())
     command("replacement.translate", () => this.replacement.translateAndReplace())
     command("ui.showActions", () => this.actions())
     command("language.configure", () => this.setLanguages())
     command("service.selectProfile", () => this.selectProfile())
     command("browse.toggleDisplayMode", () => this.updateSetting("browse.displayMode", displayMode(vscode.window.activeTextEditor?.document.uri) === "contrast" ? "inplace" : "contrast"))
-    command("hover.toggle", () => {
-      const config = vscode.workspace.getConfiguration("commentTranslatePlus")
-      return this.updateSetting("hover.enabled", !config.get<boolean>("hover.enabled", true))
-    })
-    command("auto.toggle", () => {
-      const config = vscode.workspace.getConfiguration("commentTranslatePlus")
-      return this.updateSetting("auto.enabled", !config.get<boolean>("auto.enabled", false))
-    })
+    command("hover.toggle", () => this.updateSetting("hover.enabled", !hoverEnabled()))
+    command("auto.toggle", () => this.updateSetting("auto.enabled", !autoEnabled()))
     command("auto.excludeCurrentFile", () => this.addCurrentFileRule("exclude"))
     command("auto.includeCurrentFile", () => this.addCurrentFileRule("include"))
     command("preview.open", () => this.preview.open())
@@ -160,6 +166,87 @@ export class Controls implements vscode.Disposable {
     this.status.show()
   }
 
+  private async clearPersistentCache(): Promise<boolean> {
+    if (this.disposed) return false
+    try {
+      await this.translations.clearPersistentCache()
+      void vscode.window.showInformationMessage("已清空持久化缓存，当前内存译文仍保留。")
+      return true
+    } catch {
+      void vscode.window.showErrorMessage("无法清空持久化缓存，请检查缓存目录的访问权限或稍后重试。")
+      return false
+    }
+  }
+
+  private async togglePersistentCache(): Promise<void> {
+    if (this.disposed) return
+    const uri = vscode.window.activeTextEditor?.document.uri
+    const config = vscode.workspace.getConfiguration("commentTranslatePlus", uri)
+    const target = vscode.workspace.workspaceFolders?.length ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global
+    await config.update("cache.disk.enabled", !(diskCacheConfiguration()?.enabled ?? false), target)
+    await this.translations.configureCache()
+  }
+
+  private async showCacheUsage(): Promise<void> {
+    const size = (bytes: number) => {
+      let value = bytes
+      let unit = "B"
+      if (bytes >= 1024 * 1024) {
+        value /= 1024 * 1024
+        unit = "MiB"
+      } else if (bytes >= 1024) {
+        value /= 1024
+        unit = "KiB"
+      }
+      return value.toLocaleString("zh-CN", { maximumFractionDigits: 3 }) + " " + unit
+    }
+    while (!this.disposed) {
+      const snapshot = this.translations.cacheSnapshot()
+      const items: (vscode.QuickPickItem & { action?: "toggle" | "refresh" | "directory" | "settings" })[] = [
+        {
+          label: "持久化缓存",
+          description: snapshot.state === "failed" ? "存储故障，仅使用内存缓存" : snapshot.state === "ready" ? "已开启" : "已关闭",
+          action: "toggle"
+        },
+        {
+          label: "缓存条目",
+          description: snapshot.entries === undefined ? "无法读取" : `${snapshot.entries.toLocaleString("zh-CN")} / ${snapshot.maxEntries.toLocaleString("zh-CN")} 项`,
+          action: "refresh"
+        },
+        {
+          label: "缓存容量",
+          description: snapshot.bytes === undefined ? "无法读取" : `${size(snapshot.bytes)} / ${size(snapshot.maxBytes)}（${((snapshot.bytes / snapshot.maxBytes) * 100).toFixed(1)}%）`,
+          action: "refresh"
+        },
+        { label: "打开缓存目录", description: snapshot.directory, action: "directory" },
+        { label: "打开缓存设置", action: "settings" }
+      ]
+      const selected = await vscode.window.showQuickPick(items, { title: "注释翻译+：缓存使用情况", placeHolder: "持久化缓存统计" })
+      if (!selected || this.disposed) return
+      if (selected.action === "toggle") {
+        await this.togglePersistentCache()
+        continue
+      }
+      if (selected.action === "refresh") continue
+      if (selected.action === "settings") {
+        await vscode.commands.executeCommand("workbench.action.openSettings", "@ext:cattle-horse.vscode-comment-translate-plus cache.disk")
+        return
+      }
+      if (selected.action === "directory") {
+        try {
+          const directory = vscode.Uri.file(snapshot.directory)
+          await vscode.workspace.fs.stat(directory)
+          if (!(await vscode.env.openExternal(directory))) throw Error("无法打开缓存目录。")
+        } catch (error) {
+          void vscode.window.showWarningMessage(
+            error instanceof vscode.FileSystemError && error.code === "FileNotFound" ? "缓存目录尚未创建。" : "无法打开缓存目录，请检查目录是否存在及访问权限。"
+          )
+        }
+        return
+      }
+    }
+  }
+
   private async updateSetting(key: string, value: unknown): Promise<void> {
     const target = vscode.workspace.workspaceFolders?.length ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global
     await vscode.workspace.getConfiguration("commentTranslatePlus", vscode.window.activeTextEditor?.document.uri).update(key, value, target)
@@ -200,8 +287,8 @@ export class Controls implements vscode.Disposable {
       { label: "扩展设置", command: "ui.openSettings" },
       { label: "查看日志与错误", command: "logging.show" }
     )
-    const configured = vscode.workspace.getConfiguration("commentTranslatePlus", vscode.window.activeTextEditor?.document.uri).get<unknown>(
-      "ui.actions",
+    const configured = uiActions(
+      vscode.window.activeTextEditor?.document.uri,
       items.map((item) => item.command)
     )
     if (!Array.isArray(configured)) {
@@ -241,8 +328,7 @@ export class Controls implements vscode.Disposable {
     const pattern = vscode.workspace.asRelativePath(resource, false).replace(/[[\]*?{}]/g, (character) => "[" + character + "]")
     const config = vscode.workspace.getConfiguration("commentTranslatePlus", resource)
     const key = "auto." + kind
-    const configured = config.inspect<string[]>(key)
-    const rules = kind === "include" ? (configured?.workspaceFolderValue ?? configured?.workspaceValue ?? configured?.globalValue ?? []) : config.get<string[]>(key, [])
+    const rules = autoRules(kind, resource)
     const label = kind === "include" ? "包含" : "排除"
     const note = kind === "include" ? "；仍遵循自动翻译开关、排除规则和手动阅读状态" : ""
     if (rules.includes(pattern)) {
@@ -270,18 +356,18 @@ export class Controls implements vscode.Disposable {
   }
 
   private async setLanguages(): Promise<void> {
-    const config = vscode.workspace.getConfiguration("commentTranslatePlus", vscode.window.activeTextEditor?.document.uri)
+    const uri = vscode.window.activeTextEditor?.document.uri
     const selected = await vscode.window.showQuickPick(
       [
         {
           label: "源语言",
-          key: "language.source",
+          key: "language.source" as const,
           fallback: "auto",
           prompt: "例如 en、zh-CN；auto 或留空自动识别。"
         },
         {
           label: "目标语言",
-          key: "language.target",
+          key: "language.target" as const,
           fallback: "",
           prompt: "例如 zh-CN、en；留空使用 VS Code 界面语言。"
         }
@@ -292,7 +378,7 @@ export class Controls implements vscode.Disposable {
     const value = await vscode.window.showInputBox({
       title: selected.label,
       prompt: selected.prompt,
-      value: config.get<string>(selected.key, selected.fallback)
+      value: languageSetting(selected.key, selected.fallback, uri)
     })
     if (value !== undefined) await this.updateSetting(selected.key, value.trim())
   }

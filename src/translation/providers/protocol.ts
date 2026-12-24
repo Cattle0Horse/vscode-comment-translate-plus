@@ -43,8 +43,11 @@ export interface TranslationProvider {
   readonly id: string
   readonly defaultApiUrl: string
   readonly adaptive?: boolean
+  readonly supportsLanguageReview?: boolean
+  readonly supportsRetryFeedback?: boolean
   readonly defaultPrompts?: { readonly system: string; readonly user: string }
   validate?(settings: ProviderSettings): void
+  measure?(request: TranslationRequest): { readonly characters: number; readonly referenceCharacters: number }
   prepare(request: TranslationRequest): PreparedRequest | Promise<PreparedRequest>
 }
 

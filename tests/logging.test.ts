@@ -44,8 +44,7 @@ test("repeated diagnostic leakage exhausts attempts without publishing or cachin
       input,
       (batch, signal, completed) => requestTranslation(fixture.service, fixture.settings, batch, signal, fixture.gate, completed),
       new AbortController().signal,
-      false,
-      (item) => published.push(validatedText(item.text))
+      { force: false, completed: (item) => published.push(validatedText(item.text)) }
     )
   await assert.rejects(translate(), /translation-feedback-leaked/)
   assert.equal(fixture.seen.length, fixture.settings.maxTranslationAttempts)

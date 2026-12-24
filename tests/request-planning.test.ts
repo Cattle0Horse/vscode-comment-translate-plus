@@ -85,15 +85,9 @@ test("later batches exclude abandoned units while retaining the request item lim
     format: "text" as const
   }))
   const interests = new Map(units.map((unit) => [unit.id, new AbortController()]))
-  const pending = new TranslationService().request(
-    settings,
-    await prepareInput(settings, { units }),
-    controller.signal,
-    gate,
-    undefined,
-    undefined,
-    new Map([...interests].map(([id, interest]) => [id, interest.signal]))
-  )
+  const pending = new TranslationService().request(settings, await prepareInput(settings, { units }), controller.signal, gate, {
+    interests: new Map([...interests].map(([id, interest]) => [id, interest.signal]))
+  })
   await firstRequest
   interests.get("3")!.abort("hover-target-changed")
   release()

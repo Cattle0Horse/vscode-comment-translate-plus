@@ -1,4 +1,5 @@
 import * as vscode from "vscode"
+import { termRefreshSeconds, termSourcesSnapshot } from "./configuration.ts"
 import { parsePreserveTerms } from "../documents/terms.ts"
 import { indexScreeningPhrases } from "../documents/screening.ts"
 import { parseTermFile, termSource } from "../documents/termFiles.ts"
@@ -54,7 +55,7 @@ export class TermFiles implements vscode.Disposable {
   private configureRefresh(): void {
     clearInterval(this.timer)
     this.timer = undefined
-    const seconds = vscode.workspace.getConfiguration("commentTranslatePlus").get<unknown>("terms.refreshSeconds", 900)
+    const seconds = termRefreshSeconds()
     if (typeof seconds !== "number" || !Number.isInteger(seconds) || seconds < 0 || seconds > 86400) {
       void vscode.window.showWarningMessage("terms.refreshSeconds 必须是 0–86400 的整数；当前已停用定时刷新，可手动刷新保留词。")
       return
@@ -66,14 +67,12 @@ export class TermFiles implements vscode.Disposable {
   }
 
   async get(uri?: vscode.Uri): Promise<PreserveTerms> {
-    const config = vscode.workspace.getConfiguration("commentTranslatePlus", uri)
-    const values = config.get<unknown>("terms.sources")
+    const { values, inspected: configured } = termSourcesSnapshot(uri)
     if (!Array.isArray(values) || values.some((value) => typeof value !== "string" || !value.trim())) throw Error("terms.sources 必须是 JSON/JSONC 文件路径或 HTTPS 地址的数组。")
     if (values.length > 32) throw Error("terms.sources 最多支持 32 个文件来源。")
     const folder = uri ? vscode.workspace.getWorkspaceFolder(uri)?.uri.toString() : undefined
     const sources = [...new Set(values.map((value: string) => termSource(value, folder, this.home)))].sort()
     // An unset setting uses the extension's bundled list; [] explicitly disables preservation.
-    const configured = config.inspect<readonly string[]>("terms.sources")
     if (configured && configured.globalValue === undefined && configured.workspaceValue === undefined && configured.workspaceFolderValue === undefined)
       sources.push(vscode.Uri.joinPath(this.context.extensionUri, "resources/preserve-terms.json").toString())
     const key = JSON.stringify(sources)

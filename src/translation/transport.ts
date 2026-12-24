@@ -1,11 +1,9 @@
-import type { ServiceSettings } from "./settings.ts"
-import manifest from "../../package.json" with { type: "json" }
+import { configurationProperties } from "./manifest.ts"
 
-const configuration = manifest.contributes.configuration.properties
 const scheduling = {
-  slowStart: configuration["commentTranslatePlus.request.slowStart"],
-  retry: configuration["commentTranslatePlus.request.retry"],
-  recovery: configuration["commentTranslatePlus.request.recovery"]
+  slowStart: configurationProperties["commentTranslatePlus.request.slowStart"],
+  retry: configurationProperties["commentTranslatePlus.request.retry"],
+  recovery: configurationProperties["commentTranslatePlus.request.recovery"]
 }
 
 export const transportPolicySchema = {
@@ -30,9 +28,11 @@ export const transportPolicySchema = {
   networkFailureThreshold: { ...scheduling.recovery.properties.networkFailureThreshold, path: ["recovery", "networkFailureThreshold"] as const }
 }
 
+export type TransportPolicy = { readonly [K in keyof typeof transportPolicySchema]: (typeof transportPolicySchema)[K]["default"] }
+
 export const transportConfigurationKeys = [...new Set(Object.values(transportPolicySchema).map((schema) => "request." + schema.path[0]))]
 
-export function requestScope(settings: ServiceSettings): string {
+export function requestScope(settings: { readonly provider: string; readonly apiUrl: string; readonly apiKey: string }): string {
   return JSON.stringify([settings.provider, settings.apiUrl, settings.apiKey])
 }
 
@@ -49,7 +49,11 @@ export function retryAfterDelay(value: string | null, now = Date.now()): number 
   if (Number.isFinite(date)) return Math.max(0, date - now)
 }
 
-export function retryDelay(settings: ServiceSettings, failures: number, random = Math.random()): number {
+export function retryDelay(
+  settings: Pick<TransportPolicy, "retryBackoffInitialMs" | "retryBackoffMaxMs" | "retryBackoffMultiplier" | "retryJitterRatio">,
+  failures: number,
+  random = Math.random()
+): number {
   if (!settings.retryBackoffInitialMs) return 0
   const base = Math.min(settings.retryBackoffMaxMs, settings.retryBackoffInitialMs * settings.retryBackoffMultiplier ** Math.max(0, failures - 1))
   return Math.min(settings.retryBackoffMaxMs, Math.round(base * (1 - settings.retryJitterRatio + 2 * settings.retryJitterRatio * random)))

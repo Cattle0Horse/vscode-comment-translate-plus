@@ -15,7 +15,7 @@ const echo: Parameters<TranslationStore["translate"]>[2] = async (input, _signal
 }
 
 function background(store: TranslationStore, value: TranslationInput, action = echo) {
-  return store.translate("identity", value, action, new AbortController().signal, false, undefined, undefined, undefined, () => 3, true)
+  return store.translate("identity", value, action, new AbortController().signal, { force: false, priority: () => 3, background: true })
 }
 
 test("full memory permits hits but refuses new background requests without evicting earlier translations", async (t) => {
@@ -82,7 +82,7 @@ test("an actual HTTP result that cannot fit stops later batches without evicting
   const settings = { ...fixture.settings, maxItemsPerRequest: 1, initialItemsPerRequest: 1 }
   const pending = await prepareInput(settings, input(2, "Pending"))
   const action: typeof echo = (batch, signal, accepted, interests, priority, admit) =>
-    fixture.service.request(settings, batch, signal, fixture.gate, accepted, undefined, interests, priority, admit)
+    fixture.service.request(settings, batch, signal, fixture.gate, { completed: accepted, interests, priority, admit })
   await assert.rejects(background(store, pending, action), /background-cache-full-memory/)
   assert.equal(fixture.seen.length, 1, "Later HTTP was sent after an actual output exceeded available memory.")
   await background(store, input(5), () => assert.fail("Existing memory results were evicted."))

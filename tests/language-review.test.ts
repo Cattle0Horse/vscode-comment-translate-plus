@@ -26,8 +26,7 @@ test("post-translation language review retries only suspicious prose and caches 
       input,
       (batch, signal, completed) => requestTranslation(fixture.service, settings, batch, signal, fixture.gate, completed),
       new AbortController().signal,
-      false,
-      (item) => published.push(validatedText(item.text))
+      { force: false, completed: (item) => published.push(validatedText(item.text)) }
     )
   const result = await translate()
   assert.equal(result.get(input.units[0].id), translation, "An untranslated English paragraph was accepted without a language review.")
@@ -124,8 +123,7 @@ test("exhausted rewrites use the memory candidate while targeted retranslation p
       input,
       (batch, signal, completed) => requestTranslation(fixture.service, fixture.settings, batch, signal, fixture.gate, completed),
       new AbortController().signal,
-      false,
-      (item) => published.push(item.text)
+      { force: false, completed: (item) => published.push(item.text) }
     )
   const initial = await translate()
   assert.deepEqual(initial.get(input.units[0].id), {

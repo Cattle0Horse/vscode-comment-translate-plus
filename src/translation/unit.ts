@@ -55,7 +55,10 @@ export class TranslationUnit {
       this.translation = this.source.text
     } else {
       const prepared = prepareTranslation(this.source, this.settings.minimumMarkerCharacters, collisions)
-      const secrets = await sensitiveValues([prepared.text], this.source.sensitiveValues ?? [this.settings.apiKey])
+      const secrets =
+        this.source.sensitiveValues !== undefined && (prepared.text === this.source.text || prepared.text === this.source.content)
+          ? this.source.sensitiveValues
+          : await sensitiveValues([prepared.text], this.source.sensitiveValues ?? [this.settings.apiKey])
       const protectedText = protectSensitiveText(prepared.text, secrets, collisions)
       this.prepared = {
         ...prepared,
@@ -122,7 +125,7 @@ export class TranslationUnit {
   }
 
   private reviewLanguage(text: string, unchanged: boolean, canReview: (review: ModelRetry) => boolean): void {
-    if (this.provider.id !== "openai" || !this.prepared!.needsTranslation) return
+    if (!this.provider.supportsLanguageReview || !this.prepared!.needsTranslation) return
     if (unchanged && (this.languageReviewed || this.attempts >= this.settings.maxTranslationAttempts)) return
     const evidence = unlikelyTargetLanguage(text, this.settings.targetLanguage)
     if (!evidence) return

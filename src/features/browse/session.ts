@@ -1,5 +1,4 @@
-import type { TranslationInput } from "../../model/translation.ts"
-import type { TranslationItem, TranslationValue } from "../../model/translation.ts"
+import type { BrowseTranslationScope, TranslationInput, TranslationItem, TranslationValue } from "../../model/translation.ts"
 import type { ParsedDocument, TextUnit } from "../../model/document.ts"
 import { ParseFailure } from "../../model/diagnostics.ts"
 import type { CancellationReason } from "../../model/diagnostics.ts"
@@ -10,8 +9,6 @@ export interface VisibleRange {
   readonly start: number
   readonly end: number
 }
-
-export type BrowseTranslationScope = "viewport" | "document"
 
 export interface TranslatedUnit extends TextUnit {
   readonly translation: TranslationValue

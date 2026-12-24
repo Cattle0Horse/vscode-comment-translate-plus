@@ -21,7 +21,7 @@ export interface SourceReplacement {
   readonly identity: string
 }
 
-export async function replacementIdentity(uri: vscode.Uri, translations: TranslationRuntime): Promise<string> {
+export async function replacementIdentity(uri: vscode.Uri, translations: Pick<TranslationRuntime, "settings">): Promise<string> {
   const settings = await translations.settings(uri, false)
   return JSON.stringify([settings.profileId, settings.identity, requestPolicyIdentity(settings)])
 }
@@ -30,8 +30,8 @@ export class SourceReplacementAction implements vscode.Disposable {
   private readonly replacements = new Map<string, AbortController>()
   private readonly registration = vscode.commands.registerCommand("commentTranslatePlus.replacement.applyHover", (value) => this.replace(value))
   constructor(
-    private readonly documents: DocumentReader,
-    private readonly translations: TranslationRuntime
+    private readonly documents: Pick<DocumentReader, "isExcluded" | "selection" | "target" | "parse">,
+    private readonly translations: Pick<TranslationRuntime, "settings" | "translateSelection" | "translate" | "diagnose">
   ) {}
 
   async translateAndReplace(): Promise<boolean> {
@@ -67,7 +67,7 @@ export class SourceReplacementAction implements vscode.Disposable {
         translated = await this.translations.translateSelection(document, selected, controller.signal)
       } else {
         const settings = await this.translations.settings(document.uri, false)
-        const result = await this.translations.translate(document, { units: [unit] }, controller.signal, false, undefined, settings)
+        const result = await this.translations.translate(document, { units: [unit] }, controller.signal, { settings })
         translated = result.get(unit.id)
       }
       controller.signal.throwIfAborted()

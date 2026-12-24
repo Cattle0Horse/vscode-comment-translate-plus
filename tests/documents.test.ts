@@ -639,7 +639,7 @@ test("cancellation retains only already validated progress and retries neither c
   const controller = new AbortController()
   const action = (batch: TranslationInput, signal: AbortSignal, completed: (item: TranslationItem) => void) =>
     requestTranslation(fixture.service, fixture.settings, batch, signal, fixture.gate, completed)
-  await assert.rejects(store.translate("cancelled", input, action, controller.signal, false, () => controller.abort()))
+  await assert.rejects(store.translate("cancelled", input, action, controller.signal, { force: false, completed: () => controller.abort() }))
   await waitFor(() => fixture.seen.length === 1)
   const result = await store.translate("cancelled", input, action, new AbortController().signal)
   assert.equal(result.size, 3)

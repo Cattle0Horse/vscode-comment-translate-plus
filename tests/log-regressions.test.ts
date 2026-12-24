@@ -184,8 +184,7 @@ test("corrected string and comment paths publish only valid restorations and sha
       { units },
       (input, signal, complete) => requestTranslation(fixture.service, fixture.settings, input, signal, fixture.gate, complete),
       new AbortController().signal,
-      false,
-      (item) => published.push(validatedText(item.text))
+      { force: false, completed: (item) => published.push(validatedText(item.text)) }
     )
   const results = await run()
   for (const unit of units) {

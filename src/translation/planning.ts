@@ -4,7 +4,6 @@ import type { ServiceSettings } from "./settings.ts"
 import type { TranslationRequest, PreparedRequest, TranslationProvider } from "./providers/protocol.ts"
 import type { TranslationUnit } from "./unit.ts"
 import { redactSensitiveText } from "../documents/secrets.ts"
-import { modelRequest } from "./providers/prompts.ts"
 
 export interface CompiledBatch {
   readonly payload: TranslationRequest
@@ -60,8 +59,9 @@ export class BatchPolicy {
   }
 
   canReview(unit: TranslationUnit, review: ModelRetry, previousOutput: string): boolean {
-    const { payload, referenceCharacters } = modelRequest(this.payload([unit], review, previousOutput))
-    return payload.messages.reduce((sum, message) => sum + message.content.length, 0) <= this.settings.maxRequestCharacters && referenceCharacters <= this.settings.maxContextCharacters
+    const measured = this.provider.measure?.(this.payload([unit], review, previousOutput))
+    if (!measured) return false
+    return measured.characters <= this.settings.maxRequestCharacters && measured.referenceCharacters <= this.settings.maxContextCharacters
   }
 
   fits(batch: CompiledBatch): boolean {

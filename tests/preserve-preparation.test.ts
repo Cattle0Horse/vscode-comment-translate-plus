@@ -21,7 +21,7 @@ test("default terms preserve standalone PascalCase names while sentences and amb
     store.translate(
       serviceIdentity(settings),
       prepared,
-      (batch, signal, complete) => fixture.service.request(settings, batch, signal, fixture.gate, complete),
+      (batch, signal, complete) => fixture.service.request(settings, batch, signal, fixture.gate, { completed: complete }),
       new AbortController().signal
     )
   const results = await run()
@@ -88,7 +88,7 @@ test("preserved bodies retain exact source syntax, share the result cache and ar
     store.translate(
       serviceIdentity(settings),
       prepared,
-      (input, signal, completed) => fixture.service.request(settings, input, signal, fixture.gate, completed),
+      (input, signal, completed) => fixture.service.request(settings, input, signal, fixture.gate, { completed }),
       new AbortController().signal
     )
   const result = await run()
@@ -98,17 +98,12 @@ test("preserved bodies retain exact source syntax, share the result cache and ar
   )
   let reused = 0
   assert.deepEqual(
-    await store.translate(
-      serviceIdentity(settings),
-      prepared,
-      () => assert.fail("A preserved result was not cached."),
-      new AbortController().signal,
-      false,
-      undefined,
-      (event) => {
+    await store.translate(serviceIdentity(settings), prepared, () => assert.fail("A preserved result was not cached."), new AbortController().signal, {
+      force: false,
+      reused: (event) => {
         if (event.kind === "cache") reused += event.count
       }
-    ),
+    }),
     result
   )
   assert.equal(reused, units.length)
@@ -119,7 +114,7 @@ test("preserved bodies retain exact source syntax, share the result cache and ar
   const translated = await store.translate(
     serviceIdentity(disabled),
     updated,
-    (input, signal, completed) => fixture.service.request(disabled, input, signal, fixture.gate, completed),
+    (input, signal, completed) => fixture.service.request(disabled, input, signal, fixture.gate, { completed }),
     new AbortController().signal
   )
   assert.equal(translated.get(previous.id), "控件")

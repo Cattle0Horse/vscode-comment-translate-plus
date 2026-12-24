@@ -1,9 +1,10 @@
 import * as vscode from "vscode"
+import { termWriteFile } from "./configuration.ts"
 import { appendPreserveTerm, termSource } from "../documents/termFiles.ts"
 
 /** Write to the configured target independently of the translation source list. */
 export async function writePreserveTerm(resource: vscode.Uri | undefined, term: string, home?: string): Promise<boolean> {
-  const path = vscode.workspace.getConfiguration("commentTranslatePlus", resource).get<unknown>("terms.writeFile")
+  const path = termWriteFile(resource)
   if (typeof path !== "string" || !path.trim()) throw Error("请先配置 terms.writeFile 保留词写入文件。")
   const folder = resource ? vscode.workspace.getWorkspaceFolder(resource)?.uri.toString() : undefined
   const uri = vscode.Uri.parse(termSource(path, folder, home))
@@ -54,8 +55,8 @@ export async function addPreserveTerm(home?: string): Promise<void> {
     }))
   if (term === undefined) return
   try {
-    const config = vscode.workspace.getConfiguration("commentTranslatePlus", resource)
-    if (config.get<unknown>("terms.writeFile", "") === "") {
+    if ((termWriteFile(resource) ?? "") === "") {
+      const config = vscode.workspace.getConfiguration("commentTranslatePlus", resource)
       const file = await vscode.window.showSaveDialog({
         title: "首次选择保留词写入文件（将记住此路径）",
         saveLabel: "设为写入词表",

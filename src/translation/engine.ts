@@ -7,9 +7,18 @@ import { CacheCapacityFailure, ModelRetry, RequestRetry, TranslationFailure, can
 import { requestScope, retryDelay } from "./transport.ts"
 import { request } from "./http.ts"
 import { getProvider } from "./providers/index.ts"
+import type { TranslationProvider } from "./providers/protocol.ts"
 import type { ProviderTrace, TranslationDetail, TranslationTrace } from "../model/events.ts"
 import type { ServiceSettings } from "./settings.ts"
 import { requestPolicyIdentity, validateService } from "./settings.ts"
+
+export interface TranslationRequestOptions {
+  readonly completed?: (item: TranslationItem) => void
+  readonly trace?: TranslationTrace
+  readonly interests?: ReadonlyMap<string, AbortSignal>
+  readonly priority?: (id: string) => number
+  readonly admit?: (ids: readonly string[]) => void
+}
 
 export class TranslationService {
   private readonly policies = new Map<string, BatchPolicy>()
@@ -19,38 +28,56 @@ export class TranslationService {
     this.policies.clear()
   }
 
-  async request(
-    settings: ServiceSettings,
-    batch: PreparedInput,
-    signal: AbortSignal,
-    gate: RequestGate,
-    completed?: (item: TranslationItem) => void,
-    trace?: TranslationTrace,
-    interests?: ReadonlyMap<string, AbortSignal>,
-    priority?: (id: string) => number,
-    admit?: (ids: readonly string[]) => void
-  ): Promise<readonly TranslationItem[]> {
+  async request(settings: ServiceSettings, batch: PreparedInput, signal: AbortSignal, gate: RequestGate, options: TranslationRequestOptions = {}): Promise<readonly TranslationItem[]> {
     settings = { ...settings, sourceLanguage: settings.sourceLanguage.trim() || "auto", targetLanguage: settings.targetLanguage.trim() }
     validateService(settings)
     signal.throwIfAborted()
     gate.configureScope(requestScope(settings), settings)
+    const provider = getProvider(settings.provider)
     const key = requestPolicyIdentity(settings)
-    const policy = settings.adaptiveBatching
-      ? (this.policies.get(key) ?? new BatchPolicy(settings, getProvider(settings.provider)))
-      : new BatchPolicy(settings, getProvider(settings.provider))
+    const policy = settings.adaptiveBatching ? (this.policies.get(key) ?? new BatchPolicy(settings, provider)) : new BatchPolicy(settings, provider)
     if (settings.adaptiveBatching) {
       this.policies.delete(key)
       this.policies.set(key, policy)
       while (this.policies.size > 16) this.policies.delete(this.policies.keys().next().value!)
     }
-    return new TranslationRun(settings, batch, signal, gate, policy, "T" + ++this.sequence, completed, trace, interests, priority, admit).execute()
+    return new TranslationRun({
+      settings,
+      provider,
+      batch,
+      signal,
+      gate,
+      policy,
+      taskId: "T" + ++this.sequence,
+      ...options
+    }).execute()
   }
+}
+
+interface TranslationRunConfig extends TranslationRequestOptions {
+  readonly settings: ServiceSettings
+  readonly provider: TranslationProvider
+  readonly batch: PreparedInput
+  readonly signal: AbortSignal
+  readonly gate: RequestGate
+  readonly policy: BatchPolicy
+  readonly taskId: string
 }
 
 interface PreviousResponse {
   readonly units: readonly TranslationUnit[]
   readonly text: string
   readonly items: ReadonlyMap<TranslationUnit, string>
+}
+
+interface AttemptOutcome {
+  readonly lastOutput: string | undefined
+  readonly outputItems: Map<TranslationUnit, string>
+  readonly reasons: Map<string, unknown>
+  readonly modelRequest: Extract<ProviderTrace, { kind: "model-request" }>["payload"] | undefined
+  readonly modelResponse: string | undefined
+  readonly sent: number
+  readonly reason: unknown
 }
 
 function retryDeadline(units: readonly TranslationUnit[]): number {
@@ -61,30 +88,45 @@ function retryDeadline(units: readonly TranslationUnit[]): number {
   return deadline
 }
 
+function resolvePreviousOutput(units: readonly TranslationUnit[], previous?: PreviousResponse): string | readonly string[] | undefined {
+  const contextlessRecovery = units.some((unit) => unit.feedback?.recovery === "without-context" && unit.attempts > 1)
+  if (contextlessRecovery || !previous) return undefined
+  if (units.length === previous.units.length && units.every((unit, index) => unit === previous.units[index])) return previous.text
+  if (units.every((unit) => previous.items.has(unit))) return units.map((unit) => previous.items.get(unit)!)
+  return undefined
+}
+
 class TranslationRun {
+  private readonly settings: ServiceSettings
+  private readonly provider: TranslationProvider
   private readonly units: readonly TranslationUnit[]
+  private readonly signal: AbortSignal
+  private readonly gate: RequestGate
+  private readonly policy: BatchPolicy
+  private readonly taskId: string
+  private readonly completed?: (item: TranslationItem) => void
+  private readonly trace?: TranslationTrace
+  private readonly priority: (id: string) => number
+  private readonly admit?: (ids: readonly string[]) => void
   private readonly controller = new AbortController()
   private readonly combined: AbortSignal
   private readonly started = performance.now()
   private requestSequence = 0
   private httpRequests = 0
 
-  constructor(
-    private readonly settings: ServiceSettings,
-    batch: PreparedInput,
-    private readonly signal: AbortSignal,
-    private readonly gate: RequestGate,
-    private readonly policy: BatchPolicy,
-    private readonly taskId: string,
-    private readonly completed?: (item: TranslationItem) => void,
-    private readonly trace?: TranslationTrace,
-    interests?: ReadonlyMap<string, AbortSignal>,
-    private readonly priority: (id: string) => number = () => 2,
-    private readonly admit?: (ids: readonly string[]) => void
-  ) {
-    const provider = getProvider(settings.provider)
-    this.units = batch.units.map((unit) => new TranslationUnit(unit, settings, provider, interests?.get(unit.id)))
-    this.combined = AbortSignal.any([signal, this.controller.signal])
+  constructor(config: TranslationRunConfig) {
+    this.settings = config.settings
+    this.provider = config.provider
+    this.signal = config.signal
+    this.gate = config.gate
+    this.policy = config.policy
+    this.taskId = config.taskId
+    this.completed = config.completed
+    this.trace = config.trace
+    this.priority = config.priority ?? (() => 2)
+    this.admit = config.admit
+    this.units = config.batch.units.map((unit) => new TranslationUnit(unit, this.settings, this.provider, config.interests?.get(unit.id)))
+    this.combined = AbortSignal.any([this.signal, this.controller.signal])
   }
 
   private emit(event: TranslationDetail): void {
@@ -163,28 +205,7 @@ class TranslationRun {
     }
   }
 
-  private async run(candidates: readonly TranslationUnit[], batchReason = "重新组批待恢复项", compiled?: CompiledBatch, previous?: PreviousResponse): Promise<void> {
-    this.combined.throwIfAborted()
-    const units = candidates.filter((unit) => unit.pending)
-    if (!units.length) return
-    const contextlessRecovery = units.some((unit) => unit.feedback?.recovery === "without-context" && unit.attempts > 1)
-    const previousOutput =
-      !contextlessRecovery && previous && units.length === previous.units.length && units.every((unit, index) => unit === previous.units[index])
-        ? previous.text
-        : !contextlessRecovery && previous && units.every((unit) => previous.items.has(unit))
-          ? units.map((unit) => previous.items.get(unit)!)
-          : undefined
-    const batch = compiled && units.length === candidates.length ? compiled : await this.policy.compile(units, undefined, previousOutput)
-    const { payload, request: measurement } = batch
-    if (!this.policy.fits(batch)) {
-      if (units.length > 1) {
-        const middle = Math.ceil(units.length / 2)
-        await this.run(units.slice(0, middle), "重试消息超出预算，继续拆批", undefined, previous)
-        await this.run(units.slice(middle), "重试消息超出预算，继续拆批", undefined, previous)
-      } else units[0].reject(this.policy.oversized(measurement.characters))
-      return
-    }
-    this.admit?.(units.map((unit) => unit.source.id))
+  private watchAbandon(units: readonly TranslationUnit[]): { readonly abandoned: AbortController; readonly detach: () => void } {
     const abandoned = new AbortController()
     const signals = units.flatMap((unit) => (unit.interest ? [unit.interest] : []))
     const cancelUnused = (): void => {
@@ -192,23 +213,35 @@ class TranslationRun {
     }
     for (const interest of signals) interest.addEventListener("abort", cancelUnused, { once: true })
     cancelUnused()
-    const requestSignal = AbortSignal.any([this.combined, abandoned.signal])
-    const notBefore = retryDeadline(units)
-    for (const unit of units) unit.beginAttempt()
-    const attempt = Math.max(...units.map((unit) => unit.attempts))
-    const requestId = this.taskId + "/R" + ++this.requestSequence
-    const started = performance.now()
+    return {
+      abandoned,
+      detach: () => {
+        for (const interest of signals) interest.removeEventListener("abort", cancelUnused)
+      }
+    }
+  }
+
+  private diagnosticCodes(units: readonly TranslationUnit[], batch: CompiledBatch): readonly string[] {
+    if (!this.provider.supportsRetryFeedback) return []
+    return [
+      ...new Set([
+        ...units.flatMap((unit) => (unit.feedback ? [failureCode(unit.feedback)] : [])),
+        ...(batch.payload.retryFeedback?.flatMap((feedback) => (feedback.reason + "\n" + feedback.instruction).match(/\b(?:translation|service)-[a-z][a-z0-9-]+\b/g) ?? []) ?? [])
+      ])
+    ]
+  }
+
+  private async sendAttempt(
+    units: readonly TranslationUnit[],
+    batch: CompiledBatch,
+    requestSignal: AbortSignal,
+    attempt: number,
+    notBefore: number,
+    detach: () => void
+  ): Promise<AttemptOutcome> {
     const targets = new Map(units.map((unit) => [unit.source.id, unit]))
     const reasons = new Map<string, unknown>()
-    const diagnosticCodes =
-      this.settings.provider === "openai"
-        ? [
-            ...new Set([
-              ...units.flatMap((unit) => (unit.feedback ? [failureCode(unit.feedback)] : [])),
-              ...(payload.retryFeedback?.flatMap((feedback) => (feedback.reason + "\n" + feedback.instruction).match(/\b(?:translation|service)-[a-z][a-z0-9-]+\b/g) ?? []) ?? [])
-            ])
-          ]
-        : []
+    const diagnosticCodes = this.diagnosticCodes(units, batch)
     let modelRequest: Extract<ProviderTrace, { kind: "model-request" }>["payload"] | undefined
     let modelResponse: string | undefined
     let lastOutput: string | undefined
@@ -216,7 +249,7 @@ class TranslationRun {
     let sent = 0
     let reason: unknown
     try {
-      await measurement.send({
+      await batch.request.send({
         signal: requestSignal,
         output: (text) => {
           lastOutput = text
@@ -236,9 +269,7 @@ class TranslationRun {
           if (!unit || outputItems.has(unit))
             throw new ModelRetry(
               { reason: "The response contained an unknown or duplicate item.", instruction: "Return exactly one translation per source item, in the original order." },
-              {
-                code: "translation-items-mismatch"
-              }
+              { code: "translation-items-mismatch" }
             )
           outputItems.set(unit, item.text)
           try {
@@ -254,20 +285,15 @@ class TranslationRun {
             for (const unit of units) if (unit.wanted) highest = Math.min(highest, this.priority(unit.source.id))
             return highest === Infinity ? 2 : highest
           }
-          return request(
-            this.gate,
-            url,
-            init,
-            requestSignal,
-            this.settings,
+          return request(this.gate, url, init, requestSignal, this.settings, {
             attempt,
             notBefore,
-            () => {
+            started: () => {
               sent++
               this.httpRequests++
             },
             priority
-          )
+          })
         }
       })
       requestSignal.throwIfAborted()
@@ -283,39 +309,75 @@ class TranslationRun {
     } catch (error) {
       reason = error instanceof SyntaxError ? Error("service-response-invalid") : error
     } finally {
-      for (const interest of signals) interest.removeEventListener("abort", cancelUnused)
+      detach()
     }
+    return { lastOutput, outputItems, reasons, modelRequest, modelResponse, sent, reason }
+  }
 
-    const failed = units.filter((unit) => unit.pending)
-    if (reason instanceof RequestRetry && reason.retryAt === undefined && !requestSignal.aborted) reason.retryAt = performance.now() + retryDelay(this.settings, attempt)
-    for (const unit of failed) unit.reject(reasons.get(unit.source.id) ?? reason)
-    const record = (nextBatchSize?: number): void => {
-      this.emit({
-        kind: "request",
-        requestId,
-        ids: units.map((unit) => unit.source.id),
-        attempt,
-        elapsedMs: Math.round(performance.now() - started),
-        httpRequests: sent,
-        cancelled: requestSignal.aborted,
-        cancellationReason: requestSignal.aborted ? cancellationReason(requestSignal.reason) : undefined,
-        detailsIncluded: !!this.trace?.details,
-        completed: units.filter((unit) => unit.translation !== undefined).length,
-        failures: failed.map((unit) => unit.diagnostic(unit.failure, reasons.has(unit.source.id) || !reasons.size)),
-        nextBatchSize,
-        retryDelayMs: nextBatchSize ? Math.max(0, Math.ceil(retryDeadline(failed) - performance.now())) : undefined,
-        sourceCharacters: payload.items.reduce((sum, item) => sum + item.text.length, 0),
-        contextCharacters: measurement.referenceCharacters,
-        inputCharacters: measurement.characters,
-        referenceKinds: measurement.referenceCharacters ? [...new Set(units.flatMap((unit) => unit.source.reference.map((block) => block.kind)))] : [],
-        batchReason,
-        modelRequest,
-        modelResponse
-      })
-      modelRequest = undefined
-      modelResponse = undefined
+  private recordRequest(
+    requestId: string,
+    units: readonly TranslationUnit[],
+    failed: readonly TranslationUnit[],
+    batch: CompiledBatch,
+    batchReason: string,
+    attempt: number,
+    started: number,
+    requestSignal: AbortSignal,
+    outcome: AttemptOutcome,
+    nextBatchSize?: number
+  ): void {
+    this.emit({
+      kind: "request",
+      requestId,
+      ids: units.map((unit) => unit.source.id),
+      attempt,
+      elapsedMs: Math.round(performance.now() - started),
+      httpRequests: outcome.sent,
+      cancelled: requestSignal.aborted,
+      cancellationReason: requestSignal.aborted ? cancellationReason(requestSignal.reason) : undefined,
+      detailsIncluded: !!this.trace?.details,
+      completed: units.filter((unit) => unit.translation !== undefined).length,
+      failures: failed.map((unit) => unit.diagnostic(unit.failure, outcome.reasons.has(unit.source.id) || !outcome.reasons.size)),
+      nextBatchSize,
+      retryDelayMs: nextBatchSize ? Math.max(0, Math.ceil(retryDeadline(failed) - performance.now())) : undefined,
+      sourceCharacters: batch.payload.items.reduce((sum, item) => sum + item.text.length, 0),
+      contextCharacters: batch.request.referenceCharacters,
+      inputCharacters: batch.request.characters,
+      referenceKinds: batch.request.referenceCharacters ? [...new Set(units.flatMap((unit) => unit.source.reference.map((block) => block.kind)))] : [],
+      batchReason,
+      modelRequest: outcome.modelRequest,
+      modelResponse: outcome.modelResponse
+    })
+  }
+
+  private async run(candidates: readonly TranslationUnit[], batchReason = "重新组批待恢复项", compiled?: CompiledBatch, previous?: PreviousResponse): Promise<void> {
+    this.combined.throwIfAborted()
+    const units = candidates.filter((unit) => unit.pending)
+    if (!units.length) return
+    const batch = compiled && units.length === candidates.length ? compiled : await this.policy.compile(units, undefined, resolvePreviousOutput(units, previous))
+    if (!this.policy.fits(batch)) {
+      if (units.length > 1) {
+        const middle = Math.ceil(units.length / 2)
+        await this.run(units.slice(0, middle), "重试消息超出预算，继续拆批", undefined, previous)
+        await this.run(units.slice(middle), "重试消息超出预算，继续拆批", undefined, previous)
+      } else units[0].reject(this.policy.oversized(batch.request.characters))
+      return
     }
-    const capacityFailure = [...reasons.values(), reason].find((error) => error instanceof CacheCapacityFailure)
+    this.admit?.(units.map((unit) => unit.source.id))
+    const { abandoned, detach } = this.watchAbandon(units)
+    const requestSignal = AbortSignal.any([this.combined, abandoned.signal])
+    const notBefore = retryDeadline(units)
+    for (const unit of units) unit.beginAttempt()
+    const attempt = Math.max(...units.map((unit) => unit.attempts))
+    const requestId = this.taskId + "/R" + ++this.requestSequence
+    const started = performance.now()
+    const outcome = await this.sendAttempt(units, batch, requestSignal, attempt, notBefore, detach)
+    const failed = units.filter((unit) => unit.pending)
+    if (outcome.reason instanceof RequestRetry && outcome.reason.retryAt === undefined && !requestSignal.aborted)
+      outcome.reason.retryAt = performance.now() + retryDelay(this.settings, attempt)
+    for (const unit of failed) unit.reject(outcome.reasons.get(unit.source.id) ?? outcome.reason)
+    const record = (nextBatchSize?: number) => this.recordRequest(requestId, units, failed, batch, batchReason, attempt, started, requestSignal, outcome, nextBatchSize)
+    const capacityFailure = [...outcome.reasons.values(), outcome.reason].find((error) => error instanceof CacheCapacityFailure)
     if (capacityFailure) {
       record()
       throw capacityFailure
@@ -344,7 +406,7 @@ class TranslationRun {
     if (recovery) {
       let response: PreviousResponse | undefined
       if (!failed.some((unit) => failureCode(unit.failure) === "translation-feedback-leaked"))
-        response = lastOutput === undefined ? previous : { units, text: lastOutput, items: outputItems }
+        response = outcome.lastOutput === undefined ? previous : { units, text: outcome.lastOutput, items: outcome.outputItems }
       for (let index = 0; index < recovery.units.length; index += recovery.size) {
         const next = recovery.units.slice(index, index + recovery.size)
         await this.run(next, undefined, undefined, response)

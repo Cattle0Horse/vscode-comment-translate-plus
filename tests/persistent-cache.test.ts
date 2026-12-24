@@ -305,7 +305,7 @@ test("store restores validated units and force refresh replaces persisted result
   const next = new TranslationStore(restored)
   const offline = () => assert.fail("A disk hit unexpectedly requested translation.")
   assert.deepEqual(await next.translate("identity", input, offline, signal()), expected)
-  const refreshed = await next.translate("identity", input, async (input) => input.units.map((unit) => ({ id: unit.id, text: unit.text })), signal(), true)
+  const refreshed = await next.translate("identity", input, async (input) => input.units.map((unit) => ({ id: unit.id, text: unit.text })), signal(), { force: true })
   assert.deepEqual(
     [...refreshed.values()],
     input.units.map((unit) => unit.text)
@@ -334,7 +334,7 @@ test("restored prose punctuation and whitespace differences reuse the source whi
   t.after(() => store.clear())
   const offline = () => assert.fail("Validated disk results must not request translation again.")
   const completed: string[] = []
-  assert.deepEqual(await store.translate("punctuation", input, offline, signal(), false, (item) => completed.push(String(item.text))), expected)
+  assert.deepEqual(await store.translate("punctuation", input, offline, signal(), { force: false, completed: (item) => completed.push(String(item.text)) }), expected)
   assert.deepEqual(completed, [...expected.values()])
   assert.deepEqual(await store.translate("punctuation", input, offline, signal()), expected)
 })
@@ -492,7 +492,7 @@ test("disk hits need no background capacity while misses are rejected before pro
   await cache.flush()
   const store = new TranslationStore(cache)
   t.after(() => store.clear())
-  const run = (input: typeof first, callback = action) => store.translate("background", input, callback, signal(), false, undefined, undefined, undefined, () => 3, true)
+  const run = (input: typeof first, callback = action) => store.translate("background", input, callback, signal(), { force: false, priority: () => 3, background: true })
   await run(first, () => assert.fail("Disk hit issued a provider request."))
   await assert.rejects(run(inputOf(parseMarkdown("Second paragraph."))), /background-cache-full-persistent/)
   await new TranslationStore(cache).translate("background", first, () => assert.fail("A background miss evicted the previous disk result."), signal())
@@ -520,8 +520,8 @@ test("real batch admission stops HTTP at disk capacity and reuses completed unit
   const store = new TranslationStore(cache)
   t.after(() => store.clear())
   const action: Parameters<TranslationStore["translate"]>[2] = (batch, signal, accepted, interests, priority, admit) =>
-    fixture.service.request(settings, batch, signal, fixture.gate, accepted, undefined, interests, priority, admit)
-  const run = () => store.translate("http-background", input, action, new AbortController().signal, false, undefined, undefined, undefined, () => 3, true)
+    fixture.service.request(settings, batch, signal, fixture.gate, { completed: accepted, interests, priority, admit })
+  const run = () => store.translate("http-background", input, action, new AbortController().signal, { force: false, priority: () => 3, background: true })
   await assert.rejects(run(), /background-cache-full-persistent/)
   assert.equal(fixture.seen.length, 3)
   assert.equal(cache.snapshot().entries, 3)
@@ -548,16 +548,21 @@ test("a rejected background batch lets previously reserved HTTP finish and retai
   const store = new TranslationStore(cache)
   t.after(() => store.clear())
   const action: Parameters<TranslationStore["translate"]>[2] = (batch, signal, accepted, interests, priority, admit) =>
-    fixture.service.request(settings, batch, signal, fixture.gate, accepted, undefined, interests, priority, (ids) => {
-      try {
-        admit(ids)
-      } catch (error) {
-        release()
-        throw error
+    fixture.service.request(settings, batch, signal, fixture.gate, {
+      completed: accepted,
+      interests,
+      priority,
+      admit: (ids) => {
+        try {
+          admit(ids)
+        } catch (error) {
+          release()
+          throw error
+        }
       }
     })
   await assert.rejects(
-    store.translate("reserved-http", input, action, new AbortController().signal, false, undefined, undefined, undefined, () => 3, true),
+    store.translate("reserved-http", input, action, new AbortController().signal, { force: false, priority: () => 3, background: true }),
     /background-cache-full-persistent/
   )
   assert.equal(fixture.seen.length, 1)

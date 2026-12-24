@@ -128,8 +128,7 @@ test("Python projected closing-delimiter recovery publishes and caches the first
         { units },
         (input, signal, completed) => requestTranslation(fixture.service, fixture.settings, input, signal, fixture.gate, completed),
         new AbortController().signal,
-        false,
-        (item) => published.push(validatedText(item.text))
+        { force: false, completed: (item) => published.push(validatedText(item.text)) }
       )
     const result = await run()
     const translated = result.get(units[0].id)!
@@ -337,8 +336,7 @@ test("same-line Python paragraphs retry and cache independently before joining i
       { units },
       (input, signal, completed) => requestTranslation(fixture.service, fixture.settings, input, signal, fixture.gate, completed),
       new AbortController().signal,
-      false,
-      (item) => published.push(item.id)
+      { force: false, completed: (item) => published.push(item.id) }
     )
   const result = await run()
   assert.deepEqual(

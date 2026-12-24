@@ -16,7 +16,7 @@ test("HTTP requests hide short credentials in body and references, restore local
   const input = await prepareInput(fixture.settings, inputOf(parseMarkdown('Read the guide with password="' + secret + '".')))
   const store = new TranslationStore()
   const run = () =>
-    store.translate("secrets", input, (batch, signal, completed) => fixture.service.request(fixture.settings, batch, signal, fixture.gate, completed), new AbortController().signal)
+    store.translate("secrets", input, (batch, signal, completed) => fixture.service.request(fixture.settings, batch, signal, fixture.gate, { completed }), new AbortController().signal)
   const result = await run()
   assert.ok(fixture.seen.length > 0)
   assert.ok(!JSON.stringify(fixture.seen).includes(secret), "The actual HTTP request exposed the credential.")
@@ -138,7 +138,7 @@ test("sensitivity changes invalidate scalar cache identity even when references 
   const sensitive = await prepareInput({ ...settings, apiKey: text }, { units: [unit] })
   const store = new TranslationStore()
   const execute = (input: typeof ordinary) =>
-    store.translate("sensitive-cache", input, (batch, signal, completed) => fixture.service.request(settings, batch, signal, fixture.gate, completed), new AbortController().signal)
+    store.translate("sensitive-cache", input, (batch, signal, completed) => fixture.service.request(settings, batch, signal, fixture.gate, { completed }), new AbortController().signal)
   assert.equal((await execute(ordinary)).get(unit.id), "虚构值")
   assert.equal(fixture.seen.length, 1)
   assert.equal((await execute(sensitive)).get(unit.id), text, "A password value reused a prose translation instead of retaining its original value.")

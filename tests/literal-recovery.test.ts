@@ -70,8 +70,7 @@ test("duplicate markup recovery retains the original occurrence, publishes only 
       (request, signal, completed) =>
         requestTranslation(fixture.service, fixture.settings, request, signal, fixture.gate, completed, { details: false, emit: (event) => events.push(event) }),
       new AbortController().signal,
-      false,
-      (item) => published.push(validatedText(item.text))
+      { force: false, completed: (item) => published.push(validatedText(item.text)) }
     )
   const result = await run()
   assert.deepEqual([...result.values()], ["阅读相邻内容。", fixed])
@@ -131,8 +130,7 @@ test("literal recovery retries only damaged items, publishes repaired text and s
       input,
       (request, signal, completed) => requestTranslation(fixture.service, settings, request, signal, fixture.gate, completed, { details: false, emit: (event) => events.push(event) }),
       new AbortController().signal,
-      false,
-      (item) => published.push(validatedText(item.text))
+      { force: false, completed: (item) => published.push(validatedText(item.text)) }
     )
   const result = await run()
   assert.deepEqual([...result.values()], ["阅读相邻内容。", ...fixed])

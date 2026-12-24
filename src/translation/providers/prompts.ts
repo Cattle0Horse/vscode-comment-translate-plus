@@ -1,15 +1,13 @@
 import type { ProviderSettings, TranslationRequest } from "./protocol.ts"
 import { ModelRetry } from "../../model/diagnostics.ts"
-import manifest from "../../../package.json" with { type: "json" }
+import { profileDefaults } from "../manifest.ts"
 import { redactSensitiveText } from "../../documents/secrets.ts"
 
-const defaults = manifest.contributes.configuration.properties["commentTranslatePlus.service.profiles"].items.properties
+export const defaultLanguageNames: Readonly<Record<string, string>> = profileDefaults.languageNames.default
 
-export const defaultLanguageNames: Readonly<Record<string, string>> = defaults.languageNames.default
+export const defaultSystemPrompt = profileDefaults.systemPrompt.default
 
-export const defaultSystemPrompt = defaults.systemPrompt.default
-
-export const defaultUserPrompt = defaults.userPrompt.default
+export const defaultUserPrompt = profileDefaults.userPrompt.default
 
 export function batchSeparator(request: TranslationRequest): string {
   let separator = "%%"

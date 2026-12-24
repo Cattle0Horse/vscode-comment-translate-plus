@@ -122,8 +122,7 @@ test("ambiguous batch output is never published or cached under a neighbouring i
       input,
       (batch, signal, completed) => requestTranslation(fixture.service, { ...fixture.settings, batchBySemanticScope: false }, batch, signal, fixture.gate, completed),
       new AbortController().signal,
-      false,
-      (item) => published.push(validatedText(item.text))
+      { force: false, completed: (item) => published.push(validatedText(item.text)) }
     )
   const results = await run()
   assert.deepEqual(

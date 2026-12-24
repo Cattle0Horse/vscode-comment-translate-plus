@@ -21,8 +21,8 @@ export class BrowseWorkspace implements vscode.Disposable {
   private disposed = false
   constructor(
     extensionUri: vscode.Uri,
-    private readonly documents: DocumentReader,
-    private readonly translations: TranslationRuntime,
+    private readonly documents: Pick<DocumentReader, "isExcluded" | "supports" | "parse">,
+    private readonly translations: Pick<TranslationRuntime, "settings" | "translate" | "diagnose">,
     private readonly changed: () => void,
     private readonly stopped: (uri: vscode.Uri, reason: CancellationReason) => void
   ) {
@@ -108,7 +108,7 @@ export class BrowseWorkspace implements vscode.Disposable {
       const settings = await this.translations.settings(document.uri)
       if (this.disposed || this.documents.isExcluded(document) || document.isClosed || this.starting.get(id) !== start) return
       const session = new BrowseSession(
-        (batch, signal, force, completed, interests) => this.translations.translate(document, batch, signal, force, completed, undefined, interests),
+        (batch, signal, force, completed, interests) => this.translations.translate(document, batch, signal, { force, completed, interests }),
         () => this.render(),
         (error) => this.translations.diagnose(error, document.uri),
         scope,

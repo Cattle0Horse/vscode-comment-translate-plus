@@ -1,23 +1,71 @@
-import type { TranslationProvider } from "./protocol.ts"
+import type { ProviderSettings, TranslationProvider } from "./protocol.ts"
 import { modelRequest, splitTranslations, defaultSystemPrompt, defaultUserPrompt } from "./prompts.ts"
 import { ModelRetry, RequestRetry } from "../../model/diagnostics.ts"
 import { redactSensitiveText, sensitiveValues } from "../../documents/secrets.ts"
+
+interface CachedPromptSecrets {
+  readonly apiKey: string
+  readonly systemPrompt: string
+  readonly userPrompt: string
+  readonly promise: Promise<readonly string[]>
+}
+
+const promptSecretsCache = new WeakMap<ProviderSettings, CachedPromptSecrets>()
+
+function getPromptSecrets(settings: ProviderSettings): Promise<readonly string[]> {
+  const cached = promptSecretsCache.get(settings)
+  if (cached && cached.apiKey === settings.apiKey && cached.systemPrompt === settings.systemPrompt && cached.userPrompt === settings.userPrompt) return cached.promise
+  const entry: CachedPromptSecrets = {
+    apiKey: settings.apiKey,
+    systemPrompt: settings.systemPrompt,
+    userPrompt: settings.userPrompt,
+    promise: sensitiveValues([settings.systemPrompt, settings.userPrompt], [settings.apiKey]).catch((error) => {
+      if (promptSecretsCache.get(settings) === entry) promptSecretsCache.delete(settings)
+      throw error
+    })
+  }
+  promptSecretsCache.set(settings, entry)
+  return entry.promise
+}
 
 export const openai: TranslationProvider = {
   id: "openai",
   defaultApiUrl: "",
   adaptive: true,
+  supportsLanguageReview: true,
+  supportsRetryFeedback: true,
   defaultPrompts: { system: defaultSystemPrompt, user: defaultUserPrompt },
   validate(settings) {
     if (!settings.model.trim()) throw Error("service-settings-incomplete")
   },
+  measure(request) {
+    const { payload, referenceCharacters } = modelRequest(request)
+    return {
+      characters: payload.messages.reduce((sum, message) => sum + message.content.length, 0),
+      referenceCharacters
+    }
+  },
   async prepare(request) {
     const { settings, items } = request
     const { separator, payload, referenceCharacters } = modelRequest(request)
-    const secrets = await sensitiveValues(
-      payload.messages.map((message) => message.content),
-      [settings.apiKey, ...(request.sensitiveValues ?? [])]
-    )
+    let secrets: readonly string[]
+    if (request.sensitiveValues !== undefined) {
+      const extraTexts: string[] = []
+      if (request.previousOutput !== undefined) {
+        if (typeof request.previousOutput === "string") extraTexts.push(request.previousOutput)
+        else extraTexts.push(...request.previousOutput)
+      }
+      if (request.retryFeedback?.length) {
+        for (const feedback of request.retryFeedback) extraTexts.push(feedback.reason, feedback.instruction)
+      }
+      const [promptSecrets, extraSecrets] = await Promise.all([getPromptSecrets(settings), extraTexts.length ? sensitiveValues(extraTexts, [settings.apiKey]) : Promise.resolve([])])
+      secrets = [...new Set([...request.sensitiveValues, ...promptSecrets, ...extraSecrets])].filter(Boolean).sort((a, b) => b.length - a.length)
+    } else {
+      secrets = await sensitiveValues(
+        payload.messages.map((message) => message.content),
+        [settings.apiKey]
+      )
+    }
     for (const message of payload.messages) message.content = redactSensitiveText(message.content, secrets)
     return {
       characters: payload.messages.reduce((sum, message) => sum + message.content.length, 0),

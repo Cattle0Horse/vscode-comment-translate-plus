@@ -1,12 +1,10 @@
 import type { ProviderSettings } from "./providers/protocol.ts"
 import { getProvider } from "./providers/index.ts"
 import { transportPolicySchema, transportConfigurationKeys } from "./transport.ts"
-import manifest from "../../package.json" with { type: "json" }
+import { configurationProperties } from "./manifest.ts"
 
-const configuration = manifest.contributes.configuration.properties
-
-function policySetting<K extends keyof typeof configuration>(key: K) {
-  return { ...configuration[key], configurationKey: key.slice("commentTranslatePlus.".length) }
+function policySetting<K extends keyof typeof configurationProperties>(key: K) {
+  return { ...configurationProperties[key], configurationKey: key.slice("commentTranslatePlus.".length) }
 }
 
 export const requestPolicySchema = {

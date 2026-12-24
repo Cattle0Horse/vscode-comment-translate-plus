@@ -1,26 +1,29 @@
 import * as vscode from "vscode"
-import { getTranslationSettings } from "./configuration.ts"
+import { join } from "node:path"
+import { diskCacheConfiguration, getTranslationSettings, termSourcesSnapshot } from "./configuration.ts"
 import type { TranslationSettings } from "./configuration.ts"
+import { HostLogger } from "./logger.ts"
 import { RequestGate } from "../translation/requestGate.ts"
 import { prepareInput } from "../translation/prepare.ts"
 import { TranslationService } from "../translation/engine.ts"
-import type { TranslationEvent } from "../model/events.ts"
-import { TranslationLog } from "./logging.ts"
-import type { LogLevel } from "./logging.ts"
-import { FileLog } from "./fileLog.ts"
 import { TranslationStore } from "../translation/store.ts"
 import type { TextUnit, ParsedDocument } from "../model/document.ts"
 import type { SourceEdit } from "../documents/edits.ts"
-import type { PreparedInput, TranslationInput } from "../model/translation.ts"
-import type { TranslationItem, TranslationValue } from "../model/translation.ts"
-import type { PreserveTerms } from "../model/translation.ts"
-import { describeError, TranslationFailure, ParseFailure } from "../model/diagnostics.ts"
+import type { PreparedInput, PreserveTerms, TranslationInput, TranslationItem, TranslationValue } from "../model/translation.ts"
+import { TranslationFailure } from "../model/diagnostics.ts"
 import { TermFiles } from "./termFiles.ts"
 import type { prepareSelection } from "../documents/selection.ts"
 import { PersistentCache } from "./persistentCache.ts"
-import { join, resolve } from "node:path"
 import { emptyPreserveTerms } from "../documents/terms.ts"
-import { resolveResourceUrl } from "../documents/resourcePaths.ts"
+
+export interface RuntimeTranslateOptions {
+  readonly force?: boolean
+  readonly completed?: (item: TranslationItem) => void
+  readonly settings?: TranslationSettings
+  readonly interests?: ReadonlyMap<string, AbortSignal>
+  readonly priority?: (unit: TextUnit) => number
+  readonly background?: boolean
+}
 
 export class TranslationRuntime implements vscode.Disposable {
   readonly terms: TermFiles
@@ -28,25 +31,18 @@ export class TranslationRuntime implements vscode.Disposable {
   private readonly persistent: PersistentCache
   private readonly store: TranslationStore
   private readonly service = new TranslationService()
-  private readonly output = vscode.window.createOutputChannel("注释翻译+")
-  private readonly fileLog = new FileLog(() => {
-    const message = "无法写入日志文件，已停止向该文件写入；输出面板仍可使用。请检查路径及权限，修改 logging.file 后重试。"
-    this.output.appendLine("[" + new Date().toISOString() + "] [ERROR] " + message)
-    if (!this.disposed) void vscode.window.showWarningMessage(message)
-  })
-  private readonly log = new TranslationLog((entry) => this.output.appendLine(entry))
+  private readonly logger: HostLogger
   private activeDocument: vscode.TextDocument | undefined
   private visibleRanges: readonly { start: number; end: number }[] = []
   private disposed = false
   private translating = 0
   private readonly changes = new vscode.EventEmitter<void>()
   readonly onDidChangeProgress = this.changes.event
-  constructor(
-    context: vscode.ExtensionContext,
-    private readonly home?: string
-  ) {
+
+  constructor(context: vscode.ExtensionContext, home?: string) {
+    this.logger = new HostLogger(home)
     this.persistent = new PersistentCache(join(context.globalStorageUri.fsPath, "translation-cache.sqlite"), () => {
-      this.logDiagnostic("warning", "持久化翻译缓存读写失败或数据损坏，未命中项将继续正常翻译。")
+      this.logger.diagnostic("warning", "持久化翻译缓存读写失败或数据损坏，未命中项将继续正常翻译。")
       if (!this.disposed) void vscode.window.showWarningMessage("持久化翻译缓存读写失败或数据损坏，未命中项将继续正常翻译。")
     })
     this.store = new TranslationStore(this.persistent, () => this.progressChanged())
@@ -63,126 +59,42 @@ export class TranslationRuntime implements vscode.Disposable {
     return this.translating > 0
   }
 
+  cacheSnapshot() {
+    return this.persistent.snapshot()
+  }
+
   private progressChanged(): void {
     if (!this.disposed) this.changes.fire()
   }
 
   configureCache(): Promise<void> {
     if (this.disposed) return Promise.resolve()
-    const config = vscode.workspace.getConfiguration("commentTranslatePlus")
-    const enabled = config.get<unknown>("cache.disk.enabled", false)
-    const maxEntries = config.get<unknown>("cache.disk.maxEntries", 100000)
-    const maxSize = config.get<unknown>("cache.disk.maxSizeMB", 20)
-    if (
-      typeof enabled !== "boolean" ||
-      typeof maxEntries !== "number" ||
-      !Number.isInteger(maxEntries) ||
-      maxEntries < 1000 ||
-      typeof maxSize !== "number" ||
-      !Number.isInteger(maxSize) ||
-      maxSize < 1 ||
-      maxSize > 1024
-    ) {
-      this.logDiagnostic("warning", "持久化缓存配置无效，继续使用上次有效配置（初始为关闭）。")
+    const config = diskCacheConfiguration()
+    if (!config) {
+      this.logger.diagnostic("warning", "持久化缓存配置无效，继续使用上次有效配置（初始为关闭）。")
       return Promise.resolve()
     }
-    return this.persistent.configure({ enabled, maxEntries, maxBytes: maxSize * 1024 * 1024 })
+    return this.persistent.configure(config)
   }
 
-  async clearPersistentCache(): Promise<boolean> {
-    if (this.disposed) return false
-    try {
-      await this.persistent.clear()
-      void vscode.window.showInformationMessage("已清空持久化缓存，当前内存译文仍保留。")
-      return true
-    } catch {
-      void vscode.window.showErrorMessage("无法清空持久化缓存，请检查缓存目录的访问权限或稍后重试。")
-      return false
-    }
-  }
-
-  async togglePersistentCache(): Promise<void> {
-    if (this.disposed) return
-    const uri = vscode.window.activeTextEditor?.document.uri
-    const config = vscode.workspace.getConfiguration("commentTranslatePlus", uri)
-    const target = vscode.workspace.workspaceFolders?.length ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global
-    await config.update("cache.disk.enabled", !config.get<boolean>("cache.disk.enabled", false), target)
-    await this.configureCache()
-  }
-
-  async showCacheUsage(): Promise<void> {
-    const size = (bytes: number) => {
-      let value = bytes
-      let unit = "B"
-      if (bytes >= 1024 * 1024) {
-        value /= 1024 * 1024
-        unit = "MiB"
-      } else if (bytes >= 1024) {
-        value /= 1024
-        unit = "KiB"
-      }
-      return value.toLocaleString("zh-CN", { maximumFractionDigits: 3 }) + " " + unit
-    }
-    while (!this.disposed) {
-      const snapshot = this.persistent.snapshot()
-      const items: (vscode.QuickPickItem & { action?: "toggle" | "refresh" | "directory" | "settings" })[] = [
-        {
-          label: "持久化缓存",
-          description: snapshot.state === "failed" ? "存储故障，仅使用内存缓存" : snapshot.state === "ready" ? "已开启" : "已关闭",
-          action: "toggle"
-        },
-        {
-          label: "缓存条目",
-          description: snapshot.entries === undefined ? "无法读取" : `${snapshot.entries.toLocaleString("zh-CN")} / ${snapshot.maxEntries.toLocaleString("zh-CN")} 项`,
-          action: "refresh"
-        },
-        {
-          label: "缓存容量",
-          description: snapshot.bytes === undefined ? "无法读取" : `${size(snapshot.bytes)} / ${size(snapshot.maxBytes)}（${((snapshot.bytes / snapshot.maxBytes) * 100).toFixed(1)}%）`,
-          action: "refresh"
-        },
-        { label: "打开缓存目录", description: snapshot.directory, action: "directory" },
-        { label: "打开缓存设置", action: "settings" }
-      ]
-      const selected = await vscode.window.showQuickPick(items, { title: "注释翻译+：缓存使用情况", placeHolder: "持久化缓存统计" })
-      if (!selected || this.disposed) return
-      if (selected.action === "toggle") {
-        await this.togglePersistentCache()
-        continue
-      }
-      if (selected.action === "refresh") continue
-      if (selected.action === "settings") {
-        await vscode.commands.executeCommand("workbench.action.openSettings", "@ext:cattle-horse.vscode-comment-translate-plus cache.disk")
-        return
-      }
-      if (selected.action === "directory") {
-        try {
-          const directory = vscode.Uri.file(snapshot.directory)
-          await vscode.workspace.fs.stat(directory)
-          if (!(await vscode.env.openExternal(directory))) throw Error("无法打开缓存目录。")
-        } catch (error) {
-          void vscode.window.showWarningMessage(
-            error instanceof vscode.FileSystemError && error.code === "FileNotFound" ? "缓存目录尚未创建。" : "无法打开缓存目录，请检查目录是否存在及访问权限。"
-          )
-        }
-        return
-      }
-    }
+  async clearPersistentCache(): Promise<void> {
+    if (this.disposed) throw Error("extension-disposed")
+    await this.persistent.clear()
   }
 
   async settings(uri?: vscode.Uri, usePreserveTerms = true): Promise<TranslationSettings> {
     if (this.disposed) throw Error("extension-disposed")
     if (!usePreserveTerms) return getTranslationSettings(uri, emptyPreserveTerms)
     while (!this.disposed) {
-      const before = JSON.stringify(vscode.workspace.getConfiguration("commentTranslatePlus", uri).inspect("terms.sources"))
+      const before = JSON.stringify(termSourcesSnapshot(uri).inspected)
       let terms: PreserveTerms
       try {
         terms = await this.terms.get(uri)
       } catch (error) {
-        if (!this.disposed && before !== JSON.stringify(vscode.workspace.getConfiguration("commentTranslatePlus", uri).inspect("terms.sources"))) continue
+        if (!this.disposed && before !== JSON.stringify(termSourcesSnapshot(uri).inspected)) continue
         throw error
       }
-      if (before !== JSON.stringify(vscode.workspace.getConfiguration("commentTranslatePlus", uri).inspect("terms.sources"))) continue
+      if (before !== JSON.stringify(termSourcesSnapshot(uri).inspected)) continue
       if (this.disposed) break
       return getTranslationSettings(uri, terms)
     }
@@ -195,24 +107,14 @@ export class TranslationRuntime implements vscode.Disposable {
     this.visibleRanges = editor?.visibleRanges.map((range) => ({ start: editor.document.offsetAt(range.start), end: editor.document.offsetAt(range.end) })) ?? []
   }
 
-  async translate(
-    document: vscode.TextDocument,
-    batch: TranslationInput,
-    signal: AbortSignal,
-    force = false,
-    completed?: (item: TranslationItem) => void,
-    settings?: TranslationSettings,
-    interests?: ReadonlyMap<string, AbortSignal>,
-    priority?: (unit: TextUnit) => number,
-    background = false
-  ): Promise<ReadonlyMap<string, TranslationValue>> {
+  async translate(document: vscode.TextDocument, batch: TranslationInput, signal: AbortSignal, options: RuntimeTranslateOptions = {}): Promise<ReadonlyMap<string, TranslationValue>> {
     if (this.disposed) throw Error("extension-disposed")
     if (this.translating === 0) this.refreshPriorities()
     const version = document.version
     this.translating++
     this.progressChanged()
     try {
-      const configured = settings ?? (await this.settings(document.uri))
+      const configured = options.settings ?? (await this.settings(document.uri))
       signal.throwIfAborted()
       this.gate.configure(configured.rate, configured.maxConcurrentRequests)
       const units: PreparedInput["units"][number][] = []
@@ -231,35 +133,31 @@ export class TranslationRuntime implements vscode.Disposable {
         configured.identity,
         { units },
         (canonical, requestSignal, accepted, interests, priority, admit) =>
-          this.service.request(
-            configured,
-            canonical,
-            requestSignal,
-            this.gate,
-            accepted,
-            {
-              details: this.log.detailsEnabled || this.fileLog.enabled,
-              emit: (event) => this.logTranslation(event, configured, document, version, batch, sensitive)
+          this.service.request(configured, canonical, requestSignal, this.gate, {
+            completed: accepted,
+            trace: {
+              details: this.logger.detailsEnabled,
+              emit: (event) => this.logger.record(event, configured, document, version, batch, sensitive)
             },
             interests,
             priority,
             admit
-          ),
-        signal,
-        force,
-        completed,
-        (event) => {
-          this.log.reused(event, vscode.workspace.asRelativePath(document.uri), configured.apiKey)
-          this.fileLog.record({ ...event, file: document.uri.toString(), documentVersion: version, profileId: configured.profileId }, [configured.apiKey])
-        },
-        interests,
-        priority ??
-          ((unit: TextUnit) => {
-            if (this.activeDocument !== document) return 2
-            return this.visibleRanges.some((range) => unit.start <= range.end && unit.end >= range.start) ? 0 : 1
           }),
-        background,
-        document.uri.toString()
+        signal,
+        {
+          force: options.force,
+          completed: options.completed,
+          reused: (event) => this.logger.reused(event, document, version, configured),
+          interests: options.interests,
+          priority:
+            options.priority ??
+            ((unit: TextUnit) => {
+              if (this.activeDocument !== document) return 2
+              return this.visibleRanges.some((range) => unit.start <= range.end && unit.end >= range.start) ? 0 : 1
+            }),
+          background: options.background,
+          resource: document.uri.toString()
+        }
       )
     } finally {
       this.translating--
@@ -270,7 +168,7 @@ export class TranslationRuntime implements vscode.Disposable {
   async translateSelection(document: vscode.TextDocument, selection: ReturnType<typeof prepareSelection>, signal: AbortSignal): Promise<TranslationValue> {
     const translations = new Map<string, TranslationValue>()
     try {
-      await this.translate(document, selection, signal, false, (item) => translations.set(item.id, item.text), await this.settings(document.uri, false))
+      await this.translate(document, selection, signal, { completed: (item) => translations.set(item.id, item.text), settings: await this.settings(document.uri, false) })
     } catch (error) {
       // The request already reports failed items. Keep their source while displaying accepted neighbours.
       if (!(error instanceof TranslationFailure) || !error.reported || !translations.size) throw error
@@ -306,7 +204,7 @@ export class TranslationRuntime implements vscode.Disposable {
           progress(translations)
         }
       : undefined
-    const result = await this.translate(document, input, signal, false, completed, settings)
+    const result = await this.translate(document, input, signal, { completed, settings })
     signal.throwIfAborted()
     for (const [id, text] of result) translations.set(id, text)
     progress?.(translations)
@@ -340,104 +238,19 @@ export class TranslationRuntime implements vscode.Disposable {
   }
 
   diagnose(error: unknown, uri?: vscode.Uri): string {
-    const message = error instanceof Error ? error.message : ""
-    const code = /^[a-z][a-z0-9-]+$/.test(message) ? message : "translation-failed"
-    let location = uri ? vscode.workspace.asRelativePath(uri, false) : ""
-    if (uri && error instanceof ParseFailure) {
-      const document = vscode.workspace.textDocuments.find((document) => document.uri.toString() === uri.toString())
-      const position = document?.positionAt(error.diagnostic.range.start)
-      if (position) location += ":" + (position.line + 1) + ":" + (position.character + 1)
-    }
-    if (!(error instanceof TranslationFailure && error.reported))
-      this.logDiagnostic("error", (location ? location + "：" : "") + describeError(code) + "（" + code + "）", {
-        code,
-        file: uri?.toString(),
-        diagnostic: error instanceof ParseFailure ? error.diagnostic : undefined
-      })
-    return code
+    return this.logger.diagnose(error, uri)
   }
 
   showErrors(): void {
-    this.log.resetReferences()
-    this.output.show(true)
+    this.logger.showErrors()
   }
 
   configureLog(): void {
-    if (this.disposed) return
-    const config = vscode.workspace.getConfiguration("commentTranslatePlus")
-    try {
-      this.log.configure(config.get<unknown>("logging.level", "info"), config.get<unknown>("logging.details", false))
-    } catch {
-      this.logDiagnostic("error", "logLevel 必须是 info、warning 或 error，logDetails 必须为布尔值。")
-    }
-    const value = config.get<unknown>("logging.file", "")
-    if (typeof value !== "string" || value.includes("\0")) {
-      this.logDiagnostic("error", "logging.file 必须是有效的本地文件路径字符串，留空关闭文件日志。")
-      return
-    }
-    try {
-      let path: string | undefined
-      if (value.trim()) {
-        const workspace = vscode.workspace.workspaceFolders?.[0]?.uri.toString()
-        const url = resolveResourceUrl(value, workspace, this.home)
-        if (url.protocol !== "file:") throw Error("log-file-not-local")
-        path = vscode.Uri.parse(url.href).fsPath
-      }
-      this.fileLog.configure(path)
-    } catch {
-      this.logDiagnostic("error", "logging.file 路径无效，请使用本地绝对路径、~/、工作区相对路径或 file URI。继续使用上次有效路径。")
-    }
+    this.logger.configure()
   }
 
   isLogFile(uri: vscode.Uri): boolean {
-    if (uri.scheme !== "file" || !this.fileLog.path) return false
-    const path = resolve(uri.fsPath)
-    return process.platform === "win32" ? path.toLowerCase() === this.fileLog.path.toLowerCase() : path === this.fileLog.path
-  }
-
-  private logDiagnostic(level: LogLevel, message: string, detail: object = {}): void {
-    this.log.write(level, message)
-    this.fileLog.record({ kind: "diagnostic", level, message, ...detail })
-  }
-
-  private logTranslation(
-    event: TranslationEvent,
-    settings: TranslationSettings,
-    document: vscode.TextDocument,
-    version: number,
-    input: TranslationInput,
-    sensitiveValues: readonly string[]
-  ): void {
-    if (this.disposed) return
-    const secrets = [settings.apiKey, ...sensitiveValues]
-    this.fileLog.record(
-      {
-        ...event,
-        ...(event.kind === "start" ? { units: input.units } : {}),
-        file: document.uri.toString(),
-        documentVersion: version,
-        languageId: document.languageId,
-        profileId: settings.profileId,
-        provider: settings.provider,
-        model: settings.model,
-        sourceLanguage: settings.sourceLanguage,
-        targetLanguage: settings.targetLanguage
-      },
-      secrets
-    )
-    const file = vscode.workspace.asRelativePath(document.uri, false)
-    this.log.record(event, {
-      file,
-      name: settings.name,
-      model: settings.model || settings.provider,
-      targetLanguage: settings.targetLanguage,
-      apiKey: settings.apiKey,
-      sensitiveValues: secrets,
-      position: (offset) => {
-        const position = document.positionAt(offset)
-        return file + ":" + (position.line + 1) + ":" + (position.character + 1)
-      }
-    })
+    return this.logger.isLogFile(uri)
   }
 
   async dispose(): Promise<void> {
@@ -446,10 +259,8 @@ export class TranslationRuntime implements vscode.Disposable {
     this.terms.dispose()
     this.store.clear()
     this.service.clear()
-    this.log.resetReferences()
     this.gate.dispose()
     await this.persistent.close()
-    await this.fileLog.close()
-    this.output.dispose()
+    await this.logger.close()
   }
 }

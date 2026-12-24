@@ -49,8 +49,7 @@ test("recovered markers publish and cache the restored source fragment without r
       { units: [markerUnit] },
       (batch, signal, complete) => requestTranslation(fixture.service, fixture.settings, batch, signal, fixture.gate, complete),
       new AbortController().signal,
-      false,
-      (item) => published.push(validatedText(item.text))
+      { force: false, completed: (item) => published.push(validatedText(item.text)) }
     )
   const result = await run()
   assert.equal(result.get(markerUnit.id), "检查 " + literal + "。")
@@ -73,8 +72,7 @@ test("translated request instructions beside a reference envelope never publish 
       input,
       (batch, signal, complete) => requestTranslation(fixture.service, fixture.settings, batch, signal, fixture.gate, complete),
       new AbortController().signal,
-      false,
-      (item) => published.push(validatedText(item.text))
+      { force: false, completed: (item) => published.push(validatedText(item.text)) }
     )
   const result = await run()
   assert.deepEqual([...result.values()], ["打开附件前先检查附件。"])

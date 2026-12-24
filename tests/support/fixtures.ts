@@ -14,6 +14,7 @@ import { BrowseSession } from "../../src/features/browse/session.ts"
 import { TranslationStore } from "../../src/translation/store.ts"
 import type { TranslationInput } from "../../src/model/translation.ts"
 import { prepareInput } from "../../src/translation/prepare.ts"
+import type { TranslationRequestOptions } from "../../src/translation/engine.ts"
 import { TranslationService } from "../../src/translation/engine.ts"
 import { defaultSystemPrompt, defaultUserPrompt, defaultLanguageNames } from "../../src/translation/providers/prompts.ts"
 import type { ParsedDocument } from "../../src/model/document.ts"
@@ -57,10 +58,10 @@ export async function requestTranslation(
   input: TranslationInput,
   signal: AbortSignal,
   gate: RequestGate,
-  completed?: Parameters<TranslationService["request"]>[4],
-  trace?: Parameters<TranslationService["request"]>[5]
+  completed?: TranslationRequestOptions["completed"],
+  trace?: TranslationRequestOptions["trace"]
 ) {
-  return service.request(settings, await prepareInput(settings, input), signal, gate, completed, trace)
+  return service.request(settings, await prepareInput(settings, input), signal, gate, { completed, trace })
 }
 
 export function inputOf(parsed: ParsedDocument): TranslationInput {
@@ -110,7 +111,7 @@ export function sessionFor(transport: (batch: TranslationInput, signal: AbortSig
   const gate = new RequestGate(100, 2)
   return new BrowseSession(
     (batch, signal, force, completed, interests) =>
-      store.translate("test", batch, (canonical, shared) => gate.run(() => transport(canonical, shared), shared), signal, force, completed, undefined, interests),
+      store.translate("test", batch, (canonical, shared) => gate.run(() => transport(canonical, shared), shared), signal, { force, completed, interests }),
     () => {}
   )
 }

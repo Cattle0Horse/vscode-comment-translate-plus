@@ -65,7 +65,7 @@ export async function runFileLogging(workspace: vscode.Uri, owner: Application, 
     for (const [key, value] of Object.entries(settings)) await update(key, value)
     const document = await vscode.workspace.openTextDocument({ language: "markdown", content: "Read the original document. Keep mock-test private." })
     const input = { units: parseMarkdown(document.getText()).groups.flatMap((group) => group.units) }
-    await owner.translations.translate(document, input, new AbortController().signal, true)
+    await owner.translations.translate(document, input, new AbortController().signal, { force: true })
     const records = await untilRecord(first.fsPath, "finish")
     const request = records.find((record) => record.kind === "request")!
     const start = records.find((record) => record.kind === "start")!
@@ -81,7 +81,7 @@ export async function runFileLogging(workspace: vscode.Uri, owner: Application, 
     )
     assert(!(await readFile(first.fsPath, "utf8")).includes("mock-test"), "Agent log leaked the profile credential.")
     await update("logging.file", second.fsPath)
-    await owner.translations.translate(document, input, new AbortController().signal, true)
+    await owner.translations.translate(document, input, new AbortController().signal, { force: true })
     const switched = await untilRecord(second.fsPath, "finish")
     assert(
       switched.some((record) => record.kind === "request" && record.modelRequest.messages.some((message: { role: string }) => message.role === "system")),

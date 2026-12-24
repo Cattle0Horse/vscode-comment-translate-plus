@@ -120,8 +120,7 @@ test("same-text link labels publish and cache exact destinations on the first re
         input,
         (batch, signal, complete) => requestTranslation(fixture.service, fixture.settings, batch, signal, fixture.gate, complete),
         new AbortController().signal,
-        false,
-        (item) => published.push(validatedText(item.text))
+        { force: false, completed: (item) => published.push(validatedText(item.text)) }
       )
     const result = await run()
     assert.deepEqual([...result.values()], [source.replace("Read", "阅读")])

@@ -1,4 +1,5 @@
 import * as vscode from "vscode"
+import { autoFilePatterns } from "../host/configuration.ts"
 import type { DocumentReader } from "../host/documents.ts"
 import type { TranslationRuntime } from "../host/translations.ts"
 import { ParseFailure } from "../model/diagnostics.ts"
@@ -19,8 +20,8 @@ export class BackgroundWorkspace implements vscode.Disposable {
   private disposed = false
 
   constructor(
-    private readonly documents: DocumentReader,
-    private readonly translations: TranslationRuntime,
+    private readonly documents: Pick<DocumentReader, "supports" | "parse">,
+    private readonly translations: Pick<TranslationRuntime, "translate" | "diagnose">,
     private readonly changed: () => void
   ) {}
 
@@ -66,7 +67,7 @@ export class BackgroundWorkspace implements vscode.Disposable {
             result.skipped++
             continue
           }
-          await this.translations.translate(document, { units }, signal, false, undefined, undefined, undefined, () => 3, true)
+          await this.translations.translate(document, { units }, signal, { priority: () => 3, background: true })
           result.translated++
         } catch (error) {
           if (controller.signal.aborted || (error instanceof Error && error.message.startsWith("background-cache-full-"))) throw error
@@ -113,10 +114,7 @@ export class BackgroundWorkspace implements vscode.Disposable {
   private async *findFiles(token: vscode.CancellationToken): AsyncGenerator<vscode.Uri> {
     const seen = new Set<string>()
     for (const folder of vscode.workspace.workspaceFolders ?? []) {
-      const config = vscode.workspace.getConfiguration("commentTranslatePlus", folder.uri)
-      const include = config.get<string[]>("auto.include", ["**/*"])
-      const configured = config.get<unknown>("auto.exclude", [])
-      const patterns = Array.isArray(configured) ? configured.filter((value): value is string => typeof value === "string" && value.length > 0) : []
+      const { include, exclude: patterns } = autoFilePatterns(folder.uri)
       const excluded = patterns.length ? new vscode.RelativePattern(folder, "{" + patterns.join(",") + "}") : null
       for (const pattern of include) {
         if (token.isCancellationRequested) throw Error("background-cancelled")

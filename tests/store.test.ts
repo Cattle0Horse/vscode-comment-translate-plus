@@ -121,7 +121,11 @@ test("custom preserved terms complete and cache only as whole units while mixed 
       serviceIdentity(settings),
       await prepareInput(settings, local),
       async (input, signal, completed, interests) =>
-        fixture.service.request(settings, await prepareInput(settings, input), signal, fixture.gate, completed, { details: false, emit: (event) => events.push(event) }, interests),
+        fixture.service.request(settings, await prepareInput(settings, input), signal, fixture.gate, {
+          completed,
+          trace: { details: false, emit: (event) => events.push(event) },
+          interests
+        }),
       new AbortController().signal
     )
   assert.deepEqual([...(await translate()).values()], ["**Feature**", "`sourceId`"])
@@ -221,7 +225,7 @@ test("forced shared requests cannot be overwritten by an older successful respon
   const complete: ((value: readonly TranslationItem[]) => void)[] = []
   const translate = async () => new Promise<readonly TranslationItem[]>((resolve) => complete.push(resolve))
   const old = store.translate("shared", single, translate, new AbortController().signal)
-  const fresh = store.translate("shared", single, translate, new AbortController().signal, true)
+  const fresh = store.translate("shared", single, translate, new AbortController().signal, { force: true })
   await waitFor(() => complete.length === 2)
   complete[1]([{ id: "t0", text: "新的译文。" }])
   await fresh
@@ -315,7 +319,7 @@ test("unit interests cancel unused HTTP and queued units while preserving a shar
   t.after(() => store.clear())
   const events: TranslationEvent[] = []
   const action: Parameters<TranslationStore["translate"]>[2] = (batch, signal, completed, interests) =>
-    fixture.service.request(settings, batch, signal, fixture.gate, completed, { details: true, emit: (event) => events.push(event) }, interests)
+    fixture.service.request(settings, batch, signal, fixture.gate, { completed, trace: { details: true, emit: (event) => events.push(event) }, interests })
   const previewController = new AbortController()
   const preview = store.translate("interests", input, action, previewController.signal)
   void preview.catch(() => {})
@@ -358,7 +362,11 @@ test("detaching one browse unit preserves shared hover work and unrelated units 
       finish = resolve
     })
   }
-  const browse = store.translate("detach", input, action, new AbortController().signal, false, (item) => seen.push(item.id), undefined, new Map([[target.id, interest.signal]]))
+  const browse = store.translate("detach", input, action, new AbortController().signal, {
+    force: false,
+    completed: (item) => seen.push(item.id),
+    interests: new Map([[target.id, interest.signal]])
+  })
   const hover = store.translate("detach", { units: [target] }, action, new AbortController().signal)
   await waitFor(() => !!finish)
   interest.abort("retranslation")
@@ -395,12 +403,9 @@ test("unit cancellation skips queued work without failing the remaining browse u
   const result = store.translate(
     "detach-queued",
     input,
-    (batch, signal, completed, interests) => fixture.service.request(settings, batch, signal, fixture.gate, completed, undefined, interests),
+    (batch, signal, completed, interests) => fixture.service.request(settings, batch, signal, fixture.gate, { completed, interests }),
     new AbortController().signal,
-    false,
-    undefined,
-    undefined,
-    new Map(input.units.map((unit, index) => [unit.id, controllers[index].signal]))
+    { force: false, interests: new Map(input.units.map((unit, index) => [unit.id, controllers[index].signal])) }
   )
   await waitFor(() => releases.length === 1)
   controllers[1].abort("retranslation")
@@ -432,13 +437,13 @@ test("per-unit cancellation retains another same-content target and releases HTT
         })
       },
       new AbortController().signal,
-      false,
-      undefined,
-      undefined,
-      new Map([
-        [first.id, controllers[0].signal],
-        [second.id, controllers[1].signal]
-      ])
+      {
+        force: false,
+        interests: new Map([
+          [first.id, controllers[0].signal],
+          [second.id, controllers[1].signal]
+        ])
+      }
     )
     await waitFor(() => !!finish)
     controllers[0].abort("retranslation")
@@ -485,10 +490,7 @@ test("a superseded unit cannot invalidate newer cached or in-flight results when
         return batch.units.map((unit) => ({ id: unit.id, text: unit.text }))
       },
       new AbortController().signal,
-      true,
-      undefined,
-      undefined,
-      new Map([[target.id, stale.signal]])
+      { force: true, interests: new Map([[target.id, stale.signal]]) }
     )
     if (!alreadyCached) {
       finish([{ id: "t0", text: "新译文。" }])
@@ -649,7 +651,7 @@ test("unchanged results stay completed and cached while representation noise is 
       requestTranslation(fixture.service, { ...fixture.settings, preserveTerms: emptyPreserveTerms }, batch, signal, fixture.gate, completed)
     const before = fixture.seen.length
     const progress: string[] = []
-    const result = await store.translate(String(index), input, action, new AbortController().signal, false, (item) => progress.push(validatedText(item.text)))
+    const result = await store.translate(String(index), input, action, new AbortController().signal, { force: false, completed: (item) => progress.push(validatedText(item.text)) })
     const expected = item.unchanged ? item.original : item.format === "yaml" ? JSON.stringify(item.returned) : item.returned
     assert.equal(result.get(unit.id), expected, JSON.stringify(item))
     assert.deepEqual(progress, [expected])
@@ -743,10 +745,7 @@ test("invalid units exhaust a finite budget while verified neighbours survive fa
   const action = (input: TranslationInput, signal: AbortSignal, completed: (item: TranslationItem) => void) =>
     requestTranslation(fixture.service, fixture.settings, input, signal, fixture.gate, completed)
   const progress: string[] = []
-  await assert.rejects(
-    store.translate("same-profile", original, action, new AbortController().signal, false, (item) => progress.push(item.id)),
-    /structure-invalid/
-  )
+  await assert.rejects(store.translate("same-profile", original, action, new AbortController().signal, { force: false, completed: (item) => progress.push(item.id) }), /structure-invalid/)
   assert.deepEqual(new Set(progress), new Set(original.units.slice(1).map((unit) => unit.id)))
   assert.equal(fixture.seen.filter((call) => call.items.some((text) => text.includes("Keep"))).length, 4)
   assert.equal(fixture.seen.filter((call) => call.items.some((text) => text.includes("second"))).length, 1)
@@ -937,7 +936,7 @@ test("a trailing empty response retries only its missing item and caches the val
   const action = (batch: TranslationInput, signal: AbortSignal, completed: (item: TranslationItem) => void) =>
     requestTranslation(fixture.service, fixture.settings, batch, signal, fixture.gate, completed)
   const published: string[] = []
-  const result = await store.translate("aligned-empty", input, action, new AbortController().signal, false, (item) => published.push(item.id))
+  const result = await store.translate("aligned-empty", input, action, new AbortController().signal, { force: false, completed: (item) => published.push(item.id) })
   assert.equal(result.size, 2)
   assert.deepEqual(
     fixture.seen.map((call) => call.items.length),
@@ -975,9 +974,7 @@ test("joining partially completed work reports shared progress rather than repea
       throw Error("A joined consumer requested translation again.")
     },
     new AbortController().signal,
-    false,
-    undefined,
-    (event) => reuse.push(event)
+    { force: false, reused: (event) => reuse.push(event) }
   )
   assert.deepEqual(reuse, [
     { kind: "cache", count: 1, total: 2 },
@@ -993,9 +990,7 @@ test("joining partially completed work reports shared progress rather than repea
       throw Error("A cache hit requested translation again.")
     },
     new AbortController().signal,
-    false,
-    undefined,
-    (event) => reuse.push(event)
+    { force: false, reused: (event) => reuse.push(event) }
   )
   assert.equal(cached.size, 2)
   assert.deepEqual(reuse.at(-1), { kind: "cache", count: 2, total: 2 })

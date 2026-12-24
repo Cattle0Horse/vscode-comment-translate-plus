@@ -186,10 +186,9 @@ test("repeated new internal line breaks exhaust existing attempts and never ente
     store.translate(
       "line-break-exhaustion",
       input,
-      (input, signal, completed) => fixture.service.request(settings, input, signal, fixture.gate, completed),
+      (input, signal, completed) => fixture.service.request(settings, input, signal, fixture.gate, { completed }),
       new AbortController().signal,
-      false,
-      (item) => published.push(validatedText(item.text))
+      { force: false, completed: (item) => published.push(validatedText(item.text)) }
     )
   await assert.rejects(run(), /translation-structure-invalid/)
   assert.equal(fixture.seen.length, 2)
@@ -219,10 +218,9 @@ test("added internal line breaks in single-line source retry without publishing 
         store.translate(
           "line-break",
           input,
-          (input, signal, completed) => fixture.service.request(settings, input, signal, fixture.gate, completed, { details: false, emit: (event) => events.push(event) }),
+          (input, signal, completed) => fixture.service.request(settings, input, signal, fixture.gate, { completed, trace: { details: false, emit: (event) => events.push(event) } }),
           new AbortController().signal,
-          false,
-          (item) => published.push(validatedText(item.text))
+          { force: false, completed: (item) => published.push(validatedText(item.text)) }
         )
       const result = await run()
       assert.equal(fixture.seen.length, 2, "An explanation separated by a newline was accepted.")
@@ -251,8 +249,9 @@ test("context continuation after an internal line break is rejected, regenerated
     const prepared = await prepareInput(fixture.settings, { units: [target] })
     const store = new TranslationStore()
     const action: Parameters<TranslationStore["translate"]>[2] = (input, signal, completed, interests) =>
-      fixture.service.request(fixture.settings, input, signal, fixture.gate, completed, { details: false, emit: (event) => events.push(event) }, interests)
-    const run = () => store.translate("reference-contamination", prepared, action, new AbortController().signal, false, (item) => published.push(validatedText(item.text)))
+      fixture.service.request(fixture.settings, input, signal, fixture.gate, { completed, trace: { details: false, emit: (event) => events.push(event) }, interests })
+    const run = () =>
+      store.translate("reference-contamination", prepared, action, new AbortController().signal, { force: false, completed: (item) => published.push(validatedText(item.text)) })
     if (recover) {
       const result = await run()
       assert.equal(result.size, 1)

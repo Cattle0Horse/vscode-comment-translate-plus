@@ -61,7 +61,7 @@ test("current-file progress follows consumer ownership while global work stays d
   const action: Parameters<TranslationStore["translate"]>[2] = (input) => new Promise((finish) => calls.push({ input, finish }))
   const controller = new AbortController()
   const request = (text: string, resource: string, signal = new AbortController().signal) =>
-    store.translate("shared", input(text), action, signal, false, undefined, undefined, undefined, () => 3, true, resource)
+    store.translate("shared", input(text), action, signal, { force: false, priority: () => 3, background: true, resource })
   const first = request("Shared paragraph.", "a.md", controller.signal)
   const cancelled = assert.rejects(first)
   const shared = request("Shared paragraph.", "b.md")

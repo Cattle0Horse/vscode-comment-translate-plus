@@ -22,7 +22,12 @@ test("Sources recovery drops echoed context while preserving the template and ca
     const input = await prepareInput(settings, { units: [{ ...unit, reference: [{ kind: "Section", text: "# Museum Visitor Guide\n\nDescribe the imaginary map gallery." }] }] })
     const store = new TranslationStore()
     const run = () =>
-      store.translate("appended-correction", input, (input, signal, completed) => fixture.service.request(settings, input, signal, fixture.gate, completed), new AbortController().signal)
+      store.translate(
+        "appended-correction",
+        input,
+        (input, signal, completed) => fixture.service.request(settings, input, signal, fixture.gate, { completed }),
+        new AbortController().signal
+      )
     const result = await run()
     assert.equal(result.get(unit.id), "## 来源")
     assert.equal(fixture.seen.length, 3)
@@ -85,7 +90,7 @@ test("synthetic visitor notes recover a single style-boundary line break before 
         store.translate(
           "logged-style",
           input,
-          (input, signal, completed) => fixture.service.request(fixture.settings, input, signal, fixture.gate, completed),
+          (input, signal, completed) => fixture.service.request(fixture.settings, input, signal, fixture.gate, { completed }),
           new AbortController().signal
         )
       const result = await run()

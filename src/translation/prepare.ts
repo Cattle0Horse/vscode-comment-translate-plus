@@ -30,6 +30,7 @@ export async function prepareInput(settings: ServiceSettings, input: Translation
           const item = context.includes("<CTP") ? prepareTranslation(unit, settings.minimumMarkerCharacters, context) : original
           const size = await provider.prepare({
             settings,
+            sensitiveValues: secrets,
             context: redactSensitiveText(context, secrets),
             items: [{ id: unit.id, text: item.text, format: unit.format, kind: unit.kind, hasMarkers: item.hasMarkers }]
           })
